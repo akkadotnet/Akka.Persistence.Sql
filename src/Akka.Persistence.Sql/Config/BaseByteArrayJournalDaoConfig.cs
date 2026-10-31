@@ -24,6 +24,7 @@ namespace Akka.Persistence.Sql.Config
             AsQueryableInsertSqlLengthLimit = config.GetInt("tagtable-asqueryable-insert-sql-length-limit", 5_000_000);
             AsQueryableInsertMaxParameters = config.GetInt("tagtable-asqueryable-insert-max-parameters", 0);
             TagTableQueryableSingleStatement = config.GetBoolean("tagtable-asqueryable-single-statement", false);
+            TagTableQueryableSingleStatementUnnest = config.GetBoolean("tagtable-asqueryable-single-statement-unnest", false);
 
             // Parse the enum-style key first, then fall back to the legacy bool key
             // for backward compatibility (true -> Inline, false -> Off).
@@ -92,5 +93,11 @@ namespace Akka.Persistence.Sql.Config
         ///     (LinqToDB <c>InsertWithOutputQuery</c>) instead of two round trips.
         /// </summary>
         public bool TagTableQueryableSingleStatement { get; }
+
+        /// <summary>
+        ///     Experimental, PostgreSQL only, with <see cref="TagTableQueryableSingleStatement"/>. Sends the tag rows
+        ///     as <c>UNNEST</c> array parameters instead of a <c>VALUES</c> row per tag.
+        /// </summary>
+        public bool TagTableQueryableSingleStatementUnnest { get; }
     }
 }

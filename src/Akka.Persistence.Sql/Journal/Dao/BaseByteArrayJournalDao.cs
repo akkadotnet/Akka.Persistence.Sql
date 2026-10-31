@@ -40,6 +40,7 @@ namespace Akka.Persistence.Sql.Journal.Dao
         private readonly int _journalInsertParametersPerRow;
         private readonly bool _singleStatementTagInsert;
         private readonly int _tagInsertParametersPerRow;
+        private readonly bool _unnestTags;
         private int _asQueryableInsertMaxParameters;
         protected readonly JournalConfig JournalConfig;
 
@@ -81,7 +82,8 @@ namespace Akka.Persistence.Sql.Journal.Dao
                 _tagTableQueryableInsertMode != TagTableQueryableInsertMode.Off &&
                 JournalConfig.DaoConfig.TagTableQueryableSingleStatement &&
                 JournalConfig.ProviderName.Contains("PostgreSQL");
-            _tagInsertParametersPerRow = TagInsertParametersPerRow(_tagTableQueryableInsertMode);
+            _unnestTags = _singleStatementTagInsert && JournalConfig.DaoConfig.TagTableQueryableSingleStatementUnnest;
+            _tagInsertParametersPerRow = _unnestTags ? 0 : TagInsertParametersPerRow(_tagTableQueryableInsertMode);
 
             // Due to C# rules we have to initialize WriteQueue here
             // Keeping it here vs init function prevents accidental moving of init
@@ -416,7 +418,10 @@ namespace Akka.Persistence.Sql.Journal.Dao
         protected async Task RunFastInsertEventParams(AkkaDataConnection connection, Seq<JournalRow> xs, CancellationToken token)
         {
             var roundTripByteLimit = JournalConfig.DaoConfig.AsQueryableInsertSqlLengthLimit;
-            var maxParameters = GetAsQueryableInsertMaxParameters(connection);
+            // The UNNEST tag arrays are a fixed number of parameters on every command.
+            var maxParameters = Math.Max(
+                1,
+                GetAsQueryableInsertMaxParameters(connection) - (_unnestTags ? UnnestTagParameters : 0));
             var parametersPerRow = _journalInsertParametersPerRow;
             // The parameter check below never lets a command hold more rows than this.
             var rowLimit = Math.Min(xs.Length, Math.Max(1, maxParameters / parametersPerRow));
@@ -554,12 +559,38 @@ namespace Akka.Persistence.Sql.Journal.Dao
                 return;
             }
 
-            var tagRows = new List<TagRowIns>(tagCount);
-            for (var i = 0; i < count; i++)
+            IQueryable<TagRowIns> tagSource;
+            if (_unnestTags)
             {
-                var row = insertList[i];
-                foreach (var tag in row.TagArray)
-                    tagRows.Add(new TagRowIns { PersistenceId = row.PersistenceId, SequenceNumber = row.SequenceNumber, Tag = tag });
+                var pids = new string[tagCount];
+                var seqs = new long[tagCount];
+                var tagValues = new string[tagCount];
+                var n = 0;
+                for (var i = 0; i < count; i++)
+                {
+                    var row = insertList[i];
+                    foreach (var tag in row.TagArray)
+                    {
+                        pids[n] = row.PersistenceId;
+                        seqs[n] = row.SequenceNumber;
+                        tagValues[n++] = tag;
+                    }
+                }
+
+                tagSource = connection.FromSql<TagRowIns>(
+                    $"SELECT * FROM UNNEST({pids}, {seqs}, {tagValues}) AS u(\"PersistenceId\", \"SequenceNumber\", \"Tag\")");
+            }
+            else
+            {
+                var tagRows = new List<TagRowIns>(tagCount);
+                for (var i = 0; i < count; i++)
+                {
+                    var row = insertList[i];
+                    foreach (var tag in row.TagArray)
+                        tagRows.Add(new TagRowIns { PersistenceId = row.PersistenceId, SequenceNumber = row.SequenceNumber, Tag = tag });
+                }
+
+                tagSource = BuildTagAsQueryable(connection, tagRows);
             }
 
             var inserted = journalRows
@@ -568,7 +599,7 @@ namespace Akka.Persistence.Sql.Journal.Dao
 
             var tags =
                 from e in inserted
-                join t in BuildTagAsQueryable(connection, tagRows)
+                join t in tagSource
                     on new { e.PersistenceId, e.SequenceNumber } equals new { t.PersistenceId, t.SequenceNumber }
                 select new { e.Ordering, e.PersistenceId, e.SequenceNumber, t.Tag };
 
@@ -604,6 +635,12 @@ namespace Akka.Persistence.Sql.Journal.Dao
         /// </summary>
         internal static int TagInsertParametersPerRow(TagTableQueryableInsertMode mode)
             => mode == TagTableQueryableInsertMode.Inline ? 2 : 3;
+
+        /// <summary>
+        /// Number of SQL parameters of the UNNEST tag source (persistence ids, sequence numbers, tags),
+        /// whatever the number of tag rows.
+        /// </summary>
+        internal const int UnnestTagParameters = 3;
 
         /// <summary>
         /// Maximum number of parameters in one fast-path command: LinqToDB's BulkCopy limit for the

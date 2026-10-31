@@ -117,6 +117,9 @@ namespace Akka.Persistence.Sql.Db
         public IQueryable<T> SelectQuery<T>(Expression<Func<T>> expr) where T : class
             => _connection.SelectQuery(expr);
 
+        public IQueryable<T> FromSql<T>(FormattableString sql)
+            => _connection.FromSql<T>(sql);
+
         public async Task<DataConnectionTransaction> BeginTransactionAsync(
             IsolationLevel isolationLevel,
             CancellationToken cancellationToken = default)

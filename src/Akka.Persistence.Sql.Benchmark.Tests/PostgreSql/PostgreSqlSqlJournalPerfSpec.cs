@@ -181,6 +181,48 @@ namespace Akka.Persistence.Sql.Benchmark.Tests.PostgreSql
         }
     }
 
+    /// <summary>
+    ///     Same as <see cref="PostgreSqlSqlTagTableAsQueryableSingleStatementTaggedJournalPerfSpec"/>, with tag rows
+    ///     sent as <c>UNNEST</c> arrays (<c>tagtable-asqueryable-single-statement-unnest = on</c>).
+    /// </summary>
+    [Collection(nameof(PostgreSqlPersistenceBenchmark))]
+    public class PostgreSqlSqlTagTableAsQueryableSingleStatementUnnestTaggedJournalPerfSpec : BasePostgreSqlSqlJournalPerfSpec
+    {
+        public PostgreSqlSqlTagTableAsQueryableSingleStatementUnnestTaggedJournalPerfSpec(ITestOutputHelper output, PostgreSqlContainer fixture)
+            : base(
+                TagMode.TagTable,
+                nameof(PostgreSqlSqlTagTableAsQueryableSingleStatementUnnestTaggedJournalPerfSpec),
+                output,
+                fixture,
+                tagTableQueryableInsertMode: TagTableQueryableInsertMode.Inline,
+                forceTagging: true,
+                singleStatement: true,
+                unnest: true)
+        {
+        }
+    }
+
+    /// <summary>
+    ///     Same as <see cref="PostgreSqlSqlTagTableAsQueryableParameterizedSingleStatementTaggedJournalPerfSpec"/>, with
+    ///     tag rows sent as <c>UNNEST</c> arrays (<c>tagtable-asqueryable-single-statement-unnest = on</c>).
+    /// </summary>
+    [Collection(nameof(PostgreSqlPersistenceBenchmark))]
+    public class PostgreSqlSqlTagTableAsQueryableParameterizedSingleStatementUnnestTaggedJournalPerfSpec : BasePostgreSqlSqlJournalPerfSpec
+    {
+        public PostgreSqlSqlTagTableAsQueryableParameterizedSingleStatementUnnestTaggedJournalPerfSpec(ITestOutputHelper output, PostgreSqlContainer fixture)
+            : base(
+                TagMode.TagTable,
+                nameof(PostgreSqlSqlTagTableAsQueryableParameterizedSingleStatementUnnestTaggedJournalPerfSpec),
+                output,
+                fixture,
+                tagTableQueryableInsertMode: TagTableQueryableInsertMode.Parameterized,
+                forceTagging: true,
+                singleStatement: true,
+                unnest: true)
+        {
+        }
+    }
+
     public abstract class BasePostgreSqlSqlJournalPerfSpec : SqlJournalPerfSpec<PostgreSqlContainer>
     {
         /// <summary>
@@ -198,9 +240,10 @@ namespace Akka.Persistence.Sql.Benchmark.Tests.PostgreSql
             TagTableQueryableInsertMode tagTableQueryableInsertMode = TagTableQueryableInsertMode.Off,
             bool forceTagging = false,
             int payloadSizeBytes = 0,
-            bool singleStatement = false)
+            bool singleStatement = false,
+            bool unnest = false)
             : base(
-                Configuration(fixture, tagMode, tagTableQueryableInsertMode, forceTagging, singleStatement),
+                Configuration(fixture, tagMode, tagTableQueryableInsertMode, forceTagging, singleStatement, unnest),
                 name,
                 output,
                 40,
@@ -212,7 +255,8 @@ namespace Akka.Persistence.Sql.Benchmark.Tests.PostgreSql
             TagMode tagMode,
             TagTableQueryableInsertMode tagTableQueryableInsertMode = TagTableQueryableInsertMode.Off,
             bool forceTagging = false,
-            bool singleStatement = false)
+            bool singleStatement = false,
+            bool unnest = false)
         {
             if (!fixture.InitializeDbAsync().Wait(10.Seconds()))
                 throw new Exception("Failed to clean up database in 10 seconds");
@@ -244,6 +288,7 @@ akka.persistence {
             auto-initialize = true
             tagtable-asqueryable-insert-mode = "{{tagTableQueryableInsertMode.ToString().ToLowerInvariant()}}"
             tagtable-asqueryable-single-statement = {{(singleStatement ? "on" : "off")}}
+            tagtable-asqueryable-single-statement-unnest = {{(unnest ? "on" : "off")}}
         }
     }
 }
