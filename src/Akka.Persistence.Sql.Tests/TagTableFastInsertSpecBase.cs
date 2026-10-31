@@ -45,6 +45,11 @@ public abstract class TagTableFastInsertSpecBase : Akka.TestKit.Xunit.TestKit
     /// </summary>
     protected virtual int? RaisedMaxParameters => null;
 
+    /// <summary>
+    /// Whether the provider supports <c>tagtable-asqueryable-single-statement</c> (PostgreSQL only).
+    /// </summary>
+    protected virtual bool SupportsSingleStatementTagInsert => false;
+
     protected abstract string ConnectionString(string databaseId);
 
     protected abstract string ProviderName { get; }
@@ -162,6 +167,84 @@ public abstract class TagTableFastInsertSpecBase : Akka.TestKit.Xunit.TestKit
     }
 
     [Theory]
+    [InlineData(TagTableQueryableInsertMode.Parameterized, true, 95)]
+    [InlineData(TagTableQueryableInsertMode.Parameterized, false, 1000)]
+    [InlineData(TagTableQueryableInsertMode.Inline, true, 1000)]
+    [InlineData(TagTableQueryableInsertMode.Inline, false, 95)]
+    public async Task Single_statement_writes_rows_and_tags_in_one_command_per_chunk(
+        TagTableQueryableInsertMode mode,
+        bool writerUuid,
+        int events)
+    {
+        Assert.SkipUnless(SupportsSingleStatementTagInsert, "Single-statement tag insert is PostgreSQL only.");
+        // Small enough to need several commands, so chunking counts tag parameters too.
+        const int maxParameters = 500;
+        await using var fixture = await Fixture.Create(
+            this, mode, writerUuid, maxParameters: maxParameters, singleStatement: true);
+
+        var result = await fixture.WriteAtomic("pid", 1, events).WaitAsync(Deadline);
+
+        Assert.Null(result);
+        // No separate tag command and no RETURNING rows read back: every chunk is one statement.
+        Assert.Empty(fixture.Counter.TagParameters);
+        Assert.Equal(0, fixture.Counter.JournalInserts);
+        Assert.True(fixture.Counter.CombinedParameters.Length > 1);
+        Assert.All(fixture.Counter.CombinedParameters, p => Assert.InRange(p, 1, maxParameters));
+        var expectedParameters = Enumerable.Range(1, events).Sum(seq =>
+            BaseByteArrayJournalDao.JournalInsertParametersPerRow(mode, writerUuid) +
+            ExpectedTags(seq).Length * BaseByteArrayJournalDao.TagInsertParametersPerRow(mode));
+        Assert.Equal(expectedParameters, fixture.Counter.CombinedParameters.Sum() + fixture.Counter.JournalParameters.Sum());
+        await AssertRowsAndTagsCorrelate(fixture, events);
+    }
+
+    [Theory]
+    [InlineData(TagTableQueryableInsertMode.Parameterized)]
+    [InlineData(TagTableQueryableInsertMode.Inline)]
+    public async Task Single_statement_chunk_without_tags_is_a_plain_insert(TagTableQueryableInsertMode mode)
+    {
+        Assert.SkipUnless(SupportsSingleStatementTagInsert, "Single-statement tag insert is PostgreSQL only.");
+        // Only the first event is tagged; with 10 rows per command the later chunks have no tags.
+        var maxParameters = BaseByteArrayJournalDao.JournalInsertParametersPerRow(mode, true) * 10 +
+                            2 * BaseByteArrayJournalDao.TagInsertParametersPerRow(mode);
+        await using var fixture = await Fixture.Create(
+            this, mode, writerUuid: true, maxParameters: maxParameters, singleStatement: true);
+
+        var result = await fixture.WriteAtomic(
+                "pid", 1, 35, tagSelector: static seq => seq == 1 ? new[] { "all", "first" } : Array.Empty<string>())
+            .WaitAsync(Deadline);
+
+        Assert.Null(result);
+        Assert.Single(fixture.Counter.CombinedParameters);
+        Assert.Equal(3, fixture.Counter.JournalParameters.Length);
+        await using var connection = fixture.Factory.GetConnection();
+        Assert.Equal(35, await connection.GetTable<JournalRow>().CountAsync());
+        var first = await connection.GetTable<JournalRow>().SingleAsync(r => r.SequenceNumber == 1);
+        var tags = await connection.GetTable<JournalTagRow>().ToListAsync();
+        Assert.Equal(new[] { "all", "first" }, tags.Select(t => t.TagValue).OrderBy(t => t));
+        Assert.All(tags, t => Assert.Equal(first.Ordering, t.OrderingId));
+    }
+
+    [Theory]
+    [InlineData(TagTableQueryableInsertMode.Parameterized)]
+    [InlineData(TagTableQueryableInsertMode.Inline)]
+    public async Task Single_statement_failure_in_a_later_command_rolls_back_the_whole_atomic_write(
+        TagTableQueryableInsertMode mode)
+    {
+        Assert.SkipUnless(SupportsSingleStatementTagInsert, "Single-statement tag insert is PostgreSQL only.");
+        const int maxParameters = 500;
+        await using var fixture = await Fixture.Create(
+            this, mode, writerUuid: true, maxParameters: maxParameters, singleStatement: true);
+        // A row late in the write already exists, so a later command fails on the unique key.
+        Assert.Null(await fixture.WriteAtomic("pid", 250, 1).WaitAsync(Deadline));
+        fixture.Counter.Reset();
+
+        await Assert.ThrowsAnyAsync<DbException>(() => fixture.WriteAtomic("pid", 1, 300).WaitAsync(Deadline));
+
+        Assert.True(fixture.Counter.CombinedParameters.Length > 1);
+        await AssertRowsAndTagsCorrelate(fixture, expectedRows: 1);
+    }
+
+    [Theory]
     [InlineData(TagTableQueryableInsertMode.Parameterized)]
     [InlineData(TagTableQueryableInsertMode.Inline)]
     public async Task Failure_in_a_later_command_rolls_back_the_whole_atomic_write(TagTableQueryableInsertMode mode)
@@ -219,7 +302,8 @@ public abstract class TagTableFastInsertSpecBase : Akka.TestKit.Xunit.TestKit
             bool writerUuid,
             int maxParameters,
             bool preferParametersOnMultiRowInsert,
-            int tagBatchSize)
+            int tagBatchSize,
+            bool singleStatement)
         {
             _spec = spec;
             var journalTable = $"fi_{_databaseId}";
@@ -233,6 +317,7 @@ public abstract class TagTableFastInsertSpecBase : Akka.TestKit.Xunit.TestKit
                 tagtable-asqueryable-insert-max-parameters = {{maxParameters}}
                 prefer-parameters-on-multirow-insert = {{(preferParametersOnMultiRowInsert ? "true" : "false")}}
                 db-round-trip-max-tag-batch-size = {{tagBatchSize}}
+                tagtable-asqueryable-single-statement = {{(singleStatement ? "on" : "off")}}
                 use-clone-connection = false
                 default.journal {
                   table-name = "{{journalTable}}"
@@ -257,9 +342,11 @@ public abstract class TagTableFastInsertSpecBase : Akka.TestKit.Xunit.TestKit
             bool writerUuid,
             int maxParameters = 0,
             bool preferParametersOnMultiRowInsert = false,
-            int tagBatchSize = 1000)
+            int tagBatchSize = 1000,
+            bool singleStatement = false)
         {
-            var fixture = new Fixture(spec, mode, writerUuid, maxParameters, preferParametersOnMultiRowInsert, tagBatchSize);
+            var fixture = new Fixture(
+                spec, mode, writerUuid, maxParameters, preferParametersOnMultiRowInsert, tagBatchSize, singleStatement);
             await fixture.Dao.InitializeTables(CancellationToken.None);
             fixture.Counter.Reset();
             return fixture;
@@ -269,13 +356,18 @@ public abstract class TagTableFastInsertSpecBase : Akka.TestKit.Xunit.TestKit
         public ByteArrayJournalDao Dao { get; }
         public JournalInsertCounter Counter { get; }
 
-        public async Task<Exception?> WriteAtomic(string persistenceId, long fromSequenceNr, int count)
+        public async Task<Exception?> WriteAtomic(
+            string persistenceId,
+            long fromSequenceNr,
+            int count,
+            Func<long, string[]>? tagSelector = null)
         {
+            var tagsFor = tagSelector ?? ExpectedTags;
             var events = Enumerable.Range(0, count)
                 .Select(i => fromSequenceNr + i)
                 .Select(seq =>
                 {
-                    var tags = ExpectedTags(seq);
+                    var tags = tagsFor(seq);
                     object payload = tags.Length == 0
                         ? new byte[] { 1, 2, 3 }
                         : new Tagged(new byte[] { 1, 2, 3 }, tags.ToImmutableHashSet());
@@ -304,6 +396,7 @@ public abstract class TagTableFastInsertSpecBase : Akka.TestKit.Xunit.TestKit
         private readonly string _tagTable;
         private readonly ConcurrentQueue<int> _journalParameters = new();
         private readonly ConcurrentQueue<int> _tagParameters = new();
+        private readonly ConcurrentQueue<int> _combinedParameters = new();
         private int _journalInserts;
 
         public JournalInsertCounter(string journalTable, string tagTable)
@@ -321,16 +414,25 @@ public abstract class TagTableFastInsertSpecBase : Akka.TestKit.Xunit.TestKit
         /// <summary>Parameter count of every tag-table INSERT command sent.</summary>
         public int[] TagParameters => _tagParameters.ToArray();
 
+        /// <summary>
+        /// Parameter count of every single-statement command, which inserts journal rows in a CTE and
+        /// tag rows from its RETURNING output.
+        /// </summary>
+        public int[] CombinedParameters => _combinedParameters.ToArray();
+
         public void Reset()
         {
             Interlocked.Exchange(ref _journalInserts, 0);
             _journalParameters.Clear();
             _tagParameters.Clear();
+            _combinedParameters.Clear();
         }
 
         public override DbCommand CommandInitialized(CommandEventData eventData, DbCommand command)
         {
-            if (IsInsertInto(command, _tagTable))
+            if (IsCombinedInsert(command))
+                _combinedParameters.Enqueue(command.Parameters.Count);
+            else if (IsInsertInto(command, _tagTable))
                 _tagParameters.Enqueue(command.Parameters.Count);
             else if (IsInsertInto(command, _journalTable))
                 _journalParameters.Enqueue(command.Parameters.Count);
@@ -344,6 +446,11 @@ public abstract class TagTableFastInsertSpecBase : Akka.TestKit.Xunit.TestKit
             if (!IsInsertInto(command, _tagTable) && IsInsertInto(command, _journalTable))
                 Interlocked.Increment(ref _journalInserts);
         }
+
+        // The tag table name contains the journal table name, so count INSERTs rather than names.
+        private bool IsCombinedInsert(DbCommand command)
+            => command.CommandText.Contains(_tagTable, StringComparison.OrdinalIgnoreCase) &&
+               command.CommandText.Split("INSERT INTO", StringSplitOptions.None).Length > 2;
 
         private static bool IsInsertInto(DbCommand command, string table)
             => command.CommandText.Contains("INSERT INTO", StringComparison.OrdinalIgnoreCase) &&

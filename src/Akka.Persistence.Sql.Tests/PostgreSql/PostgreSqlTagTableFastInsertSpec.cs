@@ -23,6 +23,8 @@ public class PostgreSqlTagTableFastInsertSpec : TagTableFastInsertSpecBase
 
     protected override int? RaisedMaxParameters => 65535;
 
+    protected override bool SupportsSingleStatementTagInsert => true;
+
     protected override string ProviderName => _fixture.ProviderName;
 
     protected override string ConnectionString(string databaseId) => _fixture.ConnectionString;

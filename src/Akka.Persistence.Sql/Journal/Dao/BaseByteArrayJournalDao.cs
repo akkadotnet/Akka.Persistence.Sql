@@ -38,6 +38,8 @@ namespace Akka.Persistence.Sql.Journal.Dao
         private readonly TagTableQueryableInsertMode _tagTableQueryableInsertMode;
         private static readonly ArrayPool<JournalRow> JournalRowPool = ArrayPool<JournalRow>.Shared;
         private readonly int _journalInsertParametersPerRow;
+        private readonly bool _singleStatementTagInsert;
+        private readonly int _tagInsertParametersPerRow;
         private int _asQueryableInsertMaxParameters;
         protected readonly JournalConfig JournalConfig;
 
@@ -74,6 +76,12 @@ namespace Akka.Persistence.Sql.Journal.Dao
             _journalInsertParametersPerRow = JournalInsertParametersPerRow(
                 _tagTableQueryableInsertMode,
                 JournalConfig.TableConfig.EventJournalTable.UseWriterUuidColumn);
+            // Only PostgreSQL accepts INSERT ... RETURNING inside a CTE (InsertWithOutputQuery).
+            _singleStatementTagInsert =
+                _tagTableQueryableInsertMode != TagTableQueryableInsertMode.Off &&
+                JournalConfig.DaoConfig.TagTableQueryableSingleStatement &&
+                JournalConfig.ProviderName.Contains("PostgreSQL");
+            _tagInsertParametersPerRow = TagInsertParametersPerRow(_tagTableQueryableInsertMode);
 
             // Due to C# rules we have to initialize WriteQueue here
             // Keeping it here vs init function prevents accidental moving of init
@@ -425,8 +433,11 @@ namespace Akka.Persistence.Sql.Journal.Dao
                     // Each flush is a separate command inside the caller's transaction, so splitting
                     // a large atomic write here still commits or rolls back as a whole.
                     // A single row is always sent, even if it alone exceeds a (misconfigured) tiny limit.
+                    var rowParameters = _singleStatementTagInsert
+                        ? parametersPerRow + journalRow.TagArray.Length * _tagInsertParametersPerRow
+                        : parametersPerRow;
                     if (currRows > 0 &&
-                        (currParameters + parametersPerRow > maxParameters ||
+                        (currParameters + rowParameters > maxParameters ||
                          journalRow.Message.Length * 2 + currBytes > roundTripByteLimit))
                     {
                         await FlushFastInsert(connection, insertList, currRows, tagDict, token);
@@ -438,7 +449,7 @@ namespace Akka.Persistence.Sql.Journal.Dao
 
                     tagDict[(journalRow.PersistenceId, journalRow.SequenceNumber)] = journalRow.TagArray;
                     insertList[currRows++] = journalRow;
-                    currParameters += parametersPerRow;
+                    currParameters += rowParameters;
                     currBytes += journalRow.Message.Length * 2 + journalRow.Manifest.Length;
                 }
 
@@ -479,8 +490,120 @@ namespace Akka.Persistence.Sql.Journal.Dao
                     WriterUuid = jr.WriterUuid,
                 }));
 
-            return InsertJournalEntriesWithTags(connection, JournalConfig.DaoConfig, token, tagDict, query);
+            return _singleStatementTagInsert
+                ? InsertJournalEntriesAndTagsInOneStatement(connection, insertList, count, query, token)
+                : InsertJournalEntriesWithTags(connection, JournalConfig.DaoConfig, token, tagDict, query);
         }
+
+        public sealed class TagRowIns
+        {
+            public string PersistenceId { get; set; }
+            public long SequenceNumber { get; set; }
+            public string Tag { get; set; }
+        }
+
+        private static readonly System.Linq.Expressions.Expression<Func<JournalRowIns, JournalRow>> JournalRowWithWriterUuid =
+            input => new JournalRow
+            {
+                PersistenceId = input.PersistenceId,
+                SequenceNumber = input.SequenceNumber,
+                Message = input.Message,
+                Deleted = false,
+                Manifest = input.Manifest,
+                Timestamp = input.Timestamp,
+                Identifier = input.Identifier,
+                WriterUuid = input.WriterUuid,
+            };
+
+        private static readonly System.Linq.Expressions.Expression<Func<JournalRowIns, JournalRow>> JournalRowWithoutWriterUuid =
+            input => new JournalRow
+            {
+                PersistenceId = input.PersistenceId,
+                SequenceNumber = input.SequenceNumber,
+                Message = input.Message,
+                Deleted = false,
+                Manifest = input.Manifest,
+                Timestamp = input.Timestamp,
+                Identifier = input.Identifier,
+            };
+
+        /// <summary>
+        /// PostgreSQL only (<c>tagtable-asqueryable-single-statement</c>): inserts the journal rows and their
+        /// tag rows in one statement, <c>WITH t AS (INSERT INTO journal ... RETURNING ...) INSERT INTO tags
+        /// SELECT ... FROM t JOIN (VALUES ...) ON (persistence_id, sequence_nr)</c>, instead of reading the
+        /// generated orderings back and sending the tags in a second command.
+        /// </summary>
+        private async Task InsertJournalEntriesAndTagsInOneStatement(
+            AkkaDataConnection connection,
+            JournalRow[] insertList,
+            int count,
+            IQueryable<JournalRowIns> journalRows,
+            CancellationToken token)
+        {
+            var setter = JournalConfig.TableConfig.EventJournalTable.UseWriterUuidColumn
+                ? JournalRowWithWriterUuid
+                : JournalRowWithoutWriterUuid;
+
+            var tagCount = 0;
+            for (var i = 0; i < count; i++)
+                tagCount += insertList[i].TagArray.Length;
+
+            if (tagCount == 0)
+            {
+                await journalRows.InsertAsync(connection.GetTable<JournalRow>(), setter, token);
+                return;
+            }
+
+            var tagRows = new List<TagRowIns>(tagCount);
+            for (var i = 0; i < count; i++)
+            {
+                var row = insertList[i];
+                foreach (var tag in row.TagArray)
+                    tagRows.Add(new TagRowIns { PersistenceId = row.PersistenceId, SequenceNumber = row.SequenceNumber, Tag = tag });
+            }
+
+            var inserted = journalRows
+                .InsertWithOutputQuery(connection.GetTable<JournalRow>(), setter)
+                .Select(static r => new { r.Ordering, r.PersistenceId, r.SequenceNumber });
+
+            var tags =
+                from e in inserted
+                join t in BuildTagAsQueryable(connection, tagRows)
+                    on new { e.PersistenceId, e.SequenceNumber } equals new { t.PersistenceId, t.SequenceNumber }
+                select new { e.Ordering, e.PersistenceId, e.SequenceNumber, t.Tag };
+
+            await tags.InsertAsync(
+                connection.GetTable<JournalTagRow>(),
+                static x => new JournalTagRow
+                {
+                    OrderingId = x.Ordering,
+                    PersistenceId = x.PersistenceId,
+                    SequenceNumber = x.SequenceNumber,
+                    TagValue = x.Tag,
+                },
+                token);
+        }
+
+        private IQueryable<TagRowIns> BuildTagAsQueryable(AkkaDataConnection connection, IEnumerable<TagRowIns> rows)
+            => _tagTableQueryableInsertMode switch
+            {
+                TagTableQueryableInsertMode.Parameterized =>
+                    connection.AsQueryable(rows, static b => b.Parameterize()),
+
+                // Same rule as the journal rows: strings stay parameters, the sequence number is inlined.
+                _ =>
+                    connection.AsQueryable(
+                        rows,
+                        static b => b.Inline().Except(
+                            a => a.PersistenceId,
+                            a => a.Tag)),
+            };
+
+        /// <summary>
+        /// Number of SQL parameters per tag row in the single-statement insert (see <see cref="BuildTagAsQueryable"/>).
+        /// </summary>
+        internal static int TagInsertParametersPerRow(TagTableQueryableInsertMode mode)
+            => mode == TagTableQueryableInsertMode.Inline ? 2 : 3;
 
         /// <summary>
         /// Maximum number of parameters in one fast-path command: LinqToDB's BulkCopy limit for the

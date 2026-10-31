@@ -23,6 +23,7 @@ namespace Akka.Persistence.Sql.Config
             SqlCommonCompatibilityMode = config.GetBoolean("delete-compatibility-mode");
             AsQueryableInsertSqlLengthLimit = config.GetInt("tagtable-asqueryable-insert-sql-length-limit", 5_000_000);
             AsQueryableInsertMaxParameters = config.GetInt("tagtable-asqueryable-insert-max-parameters", 0);
+            TagTableQueryableSingleStatement = config.GetBoolean("tagtable-asqueryable-single-statement", false);
 
             // Parse the enum-style key first, then fall back to the legacy bool key
             // for backward compatibility (true -> Inline, false -> Off).
@@ -84,5 +85,12 @@ namespace Akka.Persistence.Sql.Config
         /// fast-path insert. See <see cref="TagTableQueryableInsertMode"/> for options.
         /// </summary>
         public TagTableQueryableInsertMode TagTableQueryableInsertMode { get; }
+
+        /// <summary>
+        ///     Experimental, PostgreSQL only. When the tag-table fast path is enabled, inserts journal rows and
+        ///     their tag rows in a single statement through a data-modifying CTE
+        ///     (LinqToDB <c>InsertWithOutputQuery</c>) instead of two round trips.
+        /// </summary>
+        public bool TagTableQueryableSingleStatement { get; }
     }
 }
