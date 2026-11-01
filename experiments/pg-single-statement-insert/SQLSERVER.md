@@ -73,7 +73,10 @@ What drives it (`SET STATISTICS TIME ON`):
   23 ms execution). `OPTION (HASH JOIN)` fixes it.
 
 The winning combination is the same idea as PostgreSQL `UNNEST`: a fixed, small number of parameters for the tag
-rows and stable SQL text. Against today's two-round-trip shape it saves about 37-43% per write.
+rows and stable SQL text. Against this raw two-round-trip shape it saves about 37-43% per write, but that shape sent
+the tags as 800 parameters. Through linq2db, with both sides parameterized, the batch only ties with two round
+trips on local Docker (see [Prototype](#prototype)); the saving that remains is one round trip per chunk on a real
+network, which was not measured.
 
 ## Prototype
 
