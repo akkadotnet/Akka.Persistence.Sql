@@ -75,6 +75,13 @@ What drives it (`SET STATISTICS TIME ON`):
 The winning combination is the same idea as PostgreSQL `UNNEST`: a fixed, small number of parameters for the tag
 rows and stable SQL text. Against today's two-round-trip shape it saves about 37-43% per write.
 
+## Prototype
+
+A working prototype of the change below, with linq2db's own `InsertWithOutputQueryTests` passing on SQL Server and
+PostgreSQL, is in [linq2db-sqlserver-prototype](linq2db-sqlserver-prototype/README.md). Measured through linq2db,
+the single batch ties with two round trips on local Docker once the SQL text is parameterized, and loses with
+inlined literals.
+
 ## A possible linq2db change
 
 Lower `InsertWithOutputQuery` on SQL Server to a table-variable batch instead of composable DML:
