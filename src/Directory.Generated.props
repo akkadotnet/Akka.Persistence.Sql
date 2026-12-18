@@ -1,10 +1,9 @@
 <Project>
   <PropertyGroup>
-    <VersionPrefix>1.6.0-beta5</VersionPrefix>
-    <PackageReleaseNotes>Built against Akka.NET 1.6.0-beta5 and Akka.Hosting 1.6.0-beta5.
+    <VersionPrefix>1.6.0-beta10</VersionPrefix>
+    <PackageReleaseNotes>Built against Akka.NET 1.6.0-beta10 and Akka.Hosting 1.6.0-beta10.
 
-* NuGet publishing moves to GitHub Actions with NuGet trusted publishing (OIDC), replacing the Azure DevOps tag-triggered release pipeline. ([#626](https://github.com/akkadotnet/Akka.Persistence.Sql/pull/626))
-* Fixed NU1506 and NU1903 restore warnings: removed a duplicate `FluentAssertions` `PackageVersion` entry (no project's resolved version changes) and bumped `Microsoft.Data.Sqlite` / `Microsoft.Data.Sqlite.Core` from 8.0.7 to 8.0.33 so `SQLitePCLRaw` resolves to 2.1.13 instead of 2.1.6, which is affected by GHSA-2m69-gcr7-jv3q. Only test, tooling and example projects reference these; the shipped packages are unaffected. ([#628](https://github.com/akkadotnet/Akka.Persistence.Sql/pull/628))
-* Bumped to Akka.NET and Akka.Hosting 1.6.0-beta5. ([#631](https://github.com/akkadotnet/Akka.Persistence.Sql/pull/631))</PackageReleaseNotes>
+* Bumped to Akka.NET and Akka.Hosting 1.6.0-beta10. ([#640](https://github.com/akkadotnet/Akka.Persistence.Sql/pull/640)) Akka.NET 1.6.0-beta10 changes the default `Ask` timeout from infinite to 5 seconds and moves Serialization V2 to MessagePack 4.1.1. See [Akka.NET v1.6 breaking changes](https://github.com/akkadotnet/akka.net/blob/dev/BREAKING_CHANGES_V1.6.md).
+* NuGet sorts 1.6.0-beta10 below 1.6.0-beta2 through 1.6.0-beta9. Reference this version explicitly: an update to "latest" does not offer it.</PackageReleaseNotes>
   </PropertyGroup>
 </Project>
