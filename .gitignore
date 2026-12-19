@@ -354,6 +354,3 @@ MigrationBackup/
 # Ionide (cross platform F# VS Code tools) working folder
 .ionide/
 tools/
-
-# Locally built packages for experiments (see build/pack-linq2db-pr6133.sh)
-.local-packages/

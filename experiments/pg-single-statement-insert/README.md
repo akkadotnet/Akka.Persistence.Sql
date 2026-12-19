@@ -33,11 +33,17 @@ The tag source is either:
   `SELECT * FROM UNNEST(@pids, @seqs, @tags) AS u("PersistenceId", "SequenceNumber", "Tag")` through `FromSql`,
   3 array parameters per command whatever the tag count. Chunking reserves those 3 parameters.
 
-### Building against linq2db#6133
+### linq2db version
 
-`build/pack-linq2db-pr6133.sh` packs `linq2db` and `linq2db.Analyzers` `6.6.0-pr6133` from the PR head into the
-git-ignored `.local-packages/` feed (see `NuGet.Config`). The unchanged solution passes on that build
-(SQLite + Settings 271 passed, PostgreSQL 223 passed, 2 skipped each).
+linq2db#6133 merged on 2026-12-08 for 6.7.0. Until 6.7.0 is released, the branch uses `6.7.0-dev.27212` (linq2db
+master `4f15106`) from linq2db's [Azure feed](https://dev.azure.com/linq2db/linq2db/_artifacts/feed/linq2db).
+`NuGet.Config` maps only `linq2db` and `linq2db.Analyzers` to that feed; everything else comes from nuget.org.
+
+No source changes were needed. On that build: PostgreSQL 237 passed (2 skipped), SQLite + Settings 281 passed
+(16 skipped), SQL Server 262 passed (18 skipped).
+
+The measurements below were taken on an earlier local build of the PR head (`72b8d8e`) and have not been repeated
+on 6.7.0-dev.
 
 ### Why `VALUES` regressed
 
