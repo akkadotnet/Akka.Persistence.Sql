@@ -66,23 +66,28 @@ Harness checks (SQL Server): tag source as `VALUES` and as `OPENJSON` correlate 
 the tag table (impossible with composable DML); a plain `SELECT` over the output works; a failure in the second
 statement rolls back the first inside a transaction.
 
-Timings through linq2db on the rebased code (100 journal rows with 2 tags each per write, ms per write, local
-Docker, average of 3 rounds):
+Timings on **SQL Server 2022** (16.0.4230.2, Docker on the client machine) through linq2db, 100 journal rows with
+2 tags each per write, one transaction per write. Two commands = `InsertWithOutput` + `BulkCopy` `MultipleRows`;
+single batch = the prototype with `OPENJSON` tags and `OPTION (HASH JOIN)`. Elapsed ms divided by total writes,
+median (min-max) of 10 rounds of 300 writes; the "vs" rows are the median round-by-round difference:
 
-| Variant | 1 writer | 3 writers |
-|---|---|---|
-| two round trips, literals inlined (linq2db default) | 9.54 | 4.26 |
-| single batch + `OPENJSON` tags, literals inlined | 11.48 | 5.41 |
-| two round trips, journal rows parameterized | 7.64 | 3.73 |
-| single batch + `OPENJSON` tags, journal rows parameterized | 7.08 | 4.76 |
+| Values of the 100 parent rows | Approach | 1 connection | 3 connections |
+|---|---|---|---|
+| Inlined (default) | two commands | 14.1 (11.8-14.7) | 6.3 (5.8-7.3) |
+| Inlined (default) | single batch | 16.4 (13.9-16.8) | 8.8 (7.0-10.7) |
+| | *batch vs two commands* | *17% slower* | *39% slower* |
+| `Parameterize()` | two commands | 12.0 (9.4-13.0) | 5.7 (5.2-6.1) |
+| `Parameterize()` | single batch | 11.6 (8.8-12.5) | 7.1 (6.5-7.6) |
+| | *batch vs two commands* | *6% faster* | *25% slower* |
 
-With inlined literals the single batch loses, because every write compiles the larger batch. Parameterized, it is
-about 7% faster with one writer and about 28% slower with three, where its rounds were noisy (4.1 to 5.6). An
-earlier run on the #6133 head had the two within about 5% of each other in both cases. So there is no speed case
-for it on a local container. Over a real network each chunk saves one round trip; not measured. The raw `SqlClient`
-comparison in [../sqlserver-batch-bench](../sqlserver-batch-bench/Program.cs) showed a larger win, but its
-two-round-trip shape sent the tags as 800 parameters, so it is not like for like. Parameterizing the journal rows
-was worth 12-20% in this run, independent of this change.
+Measured in a pre-sized user database (full recovery, compatibility level 160) with the tables emptied before every
+measurement. Earlier numbers (2026-10-31, and the first run on 2026-12-19) are superseded: they ran in `tempdb`,
+which does not flush the log on commit, with only 3 rounds.
+
+There is no speed case for the batch on a local container. Why it falls behind with 3 connections is not known.
+Over a real network each chunk saves one round trip; not measured. The raw `SqlClient` comparison in
+[../sqlserver-batch-bench](../sqlserver-batch-bench/Program.cs) also ran in `tempdb`, and its two-round-trip shape
+sent the tags as 800 parameters, so it is not like for like.
 
 ## Points for the linq2db maintainers
 

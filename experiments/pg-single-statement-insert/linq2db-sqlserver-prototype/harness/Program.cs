@@ -141,12 +141,17 @@ async Task Bench(int concurrency)
 {
     const int rowsPerWrite = 100;
     const int writes = 300;
+    const int rounds = 10; // measured, after one warm-up round
     string[] variants = ["two-trip", "single-openjson", "two-trip-p", "single-openjson-p"];
     var results = variants.ToDictionary(v => v, _ => new List<double>());
-    for (var round = 0; round < 4; round++)
+    for (var round = 0; round <= rounds; round++)
     {
         foreach (var v in round % 2 == 0 ? variants : variants.Reverse().ToArray())
         {
+            // Same starting point for every measurement: empty tables and no pending checkpoint work.
+            await using (var reset = new DataConnection(options))
+                await reset.ExecuteAsync("TRUNCATE TABLE tags; TRUNCATE TABLE journal; CHECKPOINT");
+
             var sw = Stopwatch.StartNew();
             await Task.WhenAll(Enumerable.Range(0, concurrency).Select(async w =>
             {
@@ -170,8 +175,13 @@ async Task Bench(int concurrency)
         }
     }
 
+    // Wall time divided by the writes of all writers, so it is inverse throughput, not the latency of one write.
     foreach (var (v, r) in results)
-        Console.WriteLine($"{v,-16} concurrency={concurrency}: {r.Average():F2} ms/write ({string.Join(" / ", r.Select(x => x.ToString("F2")))})");
+    {
+        var sorted = r.Order().ToArray();
+        var median = (sorted[(rounds - 1) / 2] + sorted[rounds / 2]) / 2;
+        Console.WriteLine($"{v,-18} writers={concurrency}: median {median:F2} ms/write, range {sorted[0]:F2}-{sorted[^1]:F2}, {rowsPerWrite / median * 1000:F0} parent rows/s ({string.Join(" / ", r.Select(x => x.ToString("F2")))})");
+    }
 }
 
 [Table("journal")]
