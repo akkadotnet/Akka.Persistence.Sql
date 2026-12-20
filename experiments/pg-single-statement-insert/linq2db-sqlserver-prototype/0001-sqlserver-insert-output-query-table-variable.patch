@@ -1,4 +1,4 @@
-From 181f4b298c0e3a20cefd903b64a1b2f3e42ec609 Mon Sep 17 00:00:00 2001
+From c05a26d29a1553d6ad06a664b6714c2df70ada8b Mon Sep 17 00:00:00 2001
 From: to11mtm <12536917+to11mtm@users.noreply.github.com>
 Date: Sat, 31 Oct 2026 20:42:07 -0400
 Subject: [PATCH] Support InsertWithOutputQuery on SQL Server through a table
@@ -20,7 +20,7 @@ the CTE is referenced:
 Ordinary CTEs ahead of the data-modifying one are repeated in front of
 it. NOCOUNT keeps the affected-row count to the final statement.
 
-Enable the InsertWithOutputQuery tests for SQL Server 2008+; the input
+Enable the InsertWithOutputQuery tests for SQL Server; the input
 fixture's key column is now NOT NULL, and the capability probe uses the
 table-variable form on SQL Server.
 
@@ -29,11 +29,11 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../SqlServer/SqlServerDataProvider.cs        |   1 +
  .../SqlServer/SqlServerSqlBuilder.cs          | 113 +++++++++++++++++-
  .../Internal/SqlProvider/BasicSqlBuilder.cs   |  33 ++++-
- .../Linq/Update/InsertWithOutputQueryTests.cs |  89 +++++++-------
- 4 files changed, 192 insertions(+), 44 deletions(-)
+ .../Linq/Update/InsertWithOutputQueryTests.cs |  42 ++++++-
+ 4 files changed, 182 insertions(+), 7 deletions(-)
 
 diff --git a/Source/LinqToDB/Internal/DataProvider/SqlServer/SqlServerDataProvider.cs b/Source/LinqToDB/Internal/DataProvider/SqlServer/SqlServerDataProvider.cs
-index 2bb761a..f4bf650 100644
+index 57685b418..1850f5326 100644
 --- a/Source/LinqToDB/Internal/DataProvider/SqlServer/SqlServerDataProvider.cs
 +++ b/Source/LinqToDB/Internal/DataProvider/SqlServer/SqlServerDataProvider.cs
 @@ -72,6 +72,7 @@ protected SqlServerDataProvider(string name, SqlServerVersion version, SqlServer
@@ -45,7 +45,7 @@ index 2bb761a..f4bf650 100644
  			SqlProviderFlags.IsCTESupportsOrdering              = false;
  			SqlProviderFlags.IsUpdateTakeSupported              = true;
 diff --git a/Source/LinqToDB/Internal/DataProvider/SqlServer/SqlServerSqlBuilder.cs b/Source/LinqToDB/Internal/DataProvider/SqlServer/SqlServerSqlBuilder.cs
-index 6f0762e..0f0a8b7 100644
+index 6f0762e75..0f0a8b7bf 100644
 --- a/Source/LinqToDB/Internal/DataProvider/SqlServer/SqlServerSqlBuilder.cs
 +++ b/Source/LinqToDB/Internal/DataProvider/SqlServer/SqlServerSqlBuilder.cs
 @@ -84,10 +84,121 @@ protected override void BuildOutputSubclause(SqlStatement statement, SqlInsertCl
@@ -172,10 +172,10 @@ index 6f0762e..0f0a8b7 100644
  		protected override string DeletedOutputTable  => "DELETED";
  		protected override string InsertedOutputTable => "INSERTED";
 diff --git a/Source/LinqToDB/Internal/SqlProvider/BasicSqlBuilder.cs b/Source/LinqToDB/Internal/SqlProvider/BasicSqlBuilder.cs
-index 8fabb76..457fc84 100644
+index 7916149a0..2f43f321f 100644
 --- a/Source/LinqToDB/Internal/SqlProvider/BasicSqlBuilder.cs
 +++ b/Source/LinqToDB/Internal/SqlProvider/BasicSqlBuilder.cs
-@@ -547,10 +547,40 @@ protected virtual void BuildCteBody(SelectQuery selectQuery)
+@@ -562,10 +562,40 @@ protected virtual void BuildCteBody(SelectQuery selectQuery)
  		}
  
  		SqlOutputClause? _dataModificationOutput;
@@ -216,7 +216,7 @@ index 8fabb76..457fc84 100644
  		{
  			var target  = table.Statement switch
  			{
-@@ -576,7 +606,8 @@ void BuildDataModificationCteBody(SelectQuery body, SqlDataModificationTable tab
+@@ -592,7 +622,8 @@ void BuildDataModificationCteBody(SelectQuery body, SqlDataModificationTable tab
  
  			var sqlBuilder = (BasicSqlBuilder)CreateSqlBuilder();
  
@@ -227,10 +227,19 @@ index 8fabb76..457fc84 100644
  
  			MergeSqlBuilderData(sqlBuilder);
 diff --git a/Tests/Linq/Update/InsertWithOutputQueryTests.cs b/Tests/Linq/Update/InsertWithOutputQueryTests.cs
-index 6179c1e..dc66e53 100644
+index 0c2572b2e..11fcd59c9 100644
 --- a/Tests/Linq/Update/InsertWithOutputQueryTests.cs
 +++ b/Tests/Linq/Update/InsertWithOutputQueryTests.cs
-@@ -49,9 +49,9 @@ sealed class AuditTable
+@@ -24,7 +24,7 @@ namespace Tests.xUpdate
+ 	[TestFixture]
+ 	public class InsertWithOutputQueryTests : TestBase
+ 	{
+-		private const string FeatureOutputQuery = TestProvName.AllPostgreSQL;
++		private const string FeatureOutputQuery = $"{TestProvName.AllPostgreSQL},{TestProvName.AllSqlServer}";
+ 
+ 		[Table("InsertOutputQuerySource")]
+ 		sealed class SourceTable
+@@ -52,9 +52,9 @@ sealed class AuditTable
  		[Table("InsertOutputQueryInput")]
  		sealed class EventInput
  		{
@@ -243,355 +252,47 @@ index 6179c1e..dc66e53 100644
  		}
  
  		[Table("InsertOutputQueryEvent")]
-@@ -143,7 +143,7 @@ static SourceTable[] GetSourceData()
- 		}
- 
- 		[Test]
--		public void FromQuery_Select([IncludeDataSources(true, TestProvName.AllPostgreSQL)] string context, [Values(100, 200)] int param)
-+		public void FromQuery_Select([IncludeDataSources(true, TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context, [Values(100, 200)] int param)
- 		{
- 			using var db     = GetDataContext(context);
- 			using var source = db.CreateLocalTable(GetSourceData());
-@@ -183,7 +183,7 @@ public void FromQuery_Select([IncludeDataSources(true, TestProvName.AllPostgreSQ
- 		}
- 
- 		[Test]
--		public void FromQuery_ProjectionFilterAndAggregate([IncludeDataSources(true, TestProvName.AllPostgreSQL)] string context)
-+		public void FromQuery_ProjectionFilterAndAggregate([IncludeDataSources(true, TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var db     = GetDataContext(context);
- 			using var source = db.CreateLocalTable(GetSourceData());
-@@ -205,7 +205,7 @@ public void FromQuery_ProjectionFilterAndAggregate([IncludeDataSources(true, Tes
- 		}
- 
- 		[Test]
--		public void SingleRecord_Select([IncludeDataSources(true, TestProvName.AllPostgreSQL)] string context)
-+		public void SingleRecord_Select([IncludeDataSources(true, TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var db     = GetDataContext(context);
- 			using var target = db.CreateLocalTable<TargetTable>();
-@@ -225,7 +225,7 @@ public void SingleRecord_Select([IncludeDataSources(true, TestProvName.AllPostgr
- 		}
- 
- 		[Test]
--		public void OutputFeedsInsert([IncludeDataSources(true, TestProvName.AllPostgreSQL)] string context)
-+		public void OutputFeedsInsert([IncludeDataSources(true, TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var db     = GetDataContext(context);
- 			using var source = db.CreateLocalTable(GetSourceData());
-@@ -260,7 +260,7 @@ public void OutputFeedsInsert([IncludeDataSources(true, TestProvName.AllPostgreS
- 		}
- 
- 		[Test(Description = "https://github.com/linq2db/linq2db/discussions/5679")]
--		public void GeneratedKeysJoinedBackToInput([IncludeDataSources(true, TestProvName.AllPostgreSQL)] string context)
-+		public void GeneratedKeysJoinedBackToInput([IncludeDataSources(true, TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var db     = GetDataContext(context);
- 			using var input  = db.CreateLocalTable(new[]
-@@ -304,7 +304,7 @@ public void GeneratedKeysJoinedBackToInput([IncludeDataSources(true, TestProvNam
- 		}
- 
- 		[Test]
--		public void OutputReferencedTwiceInsertsOnce([IncludeDataSources(true, TestProvName.AllPostgreSQL)] string context)
-+		public void OutputReferencedTwiceInsertsOnce([IncludeDataSources(true, TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var db     = GetDataContext(context);
- 			using var source = db.CreateLocalTable(GetSourceData());
-@@ -326,7 +326,7 @@ public void OutputReferencedTwiceInsertsOnce([IncludeDataSources(true, TestProvN
- 		}
- 
- 		[Test]
--		public void NotSupported([DataSources(false, TestProvName.AllPostgreSQL)] string context)
-+		public void NotSupported([DataSources(false, TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var db = GetDataContext(context);
- 
-@@ -341,7 +341,7 @@ public void NotSupported([DataSources(false, TestProvName.AllPostgreSQL)] string
- 		}
- 
- 		[Test]
--		public void NotSupported_Remote([DataSources(TestProvName.AllPostgreSQL)] string context)
-+		public void NotSupported_Remote([DataSources(TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var db = GetDataContext(context);
- 
-@@ -355,7 +355,7 @@ public void NotSupported_Remote([DataSources(TestProvName.AllPostgreSQL)] string
- 		}
- 
- 		[Test]
--		public void SingleRecord_DefaultOutput([IncludeDataSources(true, TestProvName.AllPostgreSQL)] string context)
-+		public void SingleRecord_DefaultOutput([IncludeDataSources(true, TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var db     = GetDataContext(context);
- 			using var target = db.CreateLocalTable<TargetTable>();
-@@ -434,7 +434,7 @@ public void FromQuery_PreV18Dialect([IncludeDataSources(TestProvName.AllPostgreS
- 		}
- 
- 		[Test]
--		public void EagerLoadOverOutputInsertsOnce([IncludeDataSources(true, TestProvName.AllPostgreSQL)] string context)
-+		public void EagerLoadOverOutputInsertsOnce([IncludeDataSources(true, TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var _      = context.IsRemote() ? new DisableBaseline("Only direct access commits the implicit load transaction") : null;
- 			using var db     = GetDataContext(context);
-@@ -469,7 +469,7 @@ public void EagerLoadOverOutputInsertsOnce([IncludeDataSources(true, TestProvNam
- 		}
- 
- 		[Test]
--		public void EagerLoadOverOutput_UnionStrategyMarker([IncludeDataSources(true, TestProvName.AllPostgreSQL)] string context)
-+		public void EagerLoadOverOutput_UnionStrategyMarker([IncludeDataSources(true, TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var _      = context.IsRemote() ? new DisableBaseline("Only direct access commits the implicit load transaction") : null;
- 			using var db     = GetDataContext(context);
-@@ -504,7 +504,7 @@ public void EagerLoadOverOutput_UnionStrategyMarker([IncludeDataSources(true, Te
- 		}
- 
- 		[Test]
--		public void EagerLoadOverOutput_NotKeyableThrows([IncludeDataSources(true, TestProvName.AllPostgreSQL)] string context)
-+		public void EagerLoadOverOutput_NotKeyableThrows([IncludeDataSources(true, TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var db     = GetDataContext(context);
- 			using var source = db.CreateLocalTable(GetSourceData());
-@@ -534,7 +534,7 @@ public void EagerLoadOverOutput_NotKeyableThrows([IncludeDataSources(true, TestP
- 		}
- 
- 		[Test]
--		public void CapturedConditionRemovesOutput([IncludeDataSources(true, TestProvName.AllPostgreSQL)] string context, [Values] bool flag)
-+		public void CapturedConditionRemovesOutput([IncludeDataSources(true, TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context, [Values] bool flag)
- 		{
- 			using var db     = GetDataContext(context);
- 			using var source = db.CreateLocalTable(GetSourceData());
-@@ -560,7 +560,7 @@ public void CapturedConditionRemovesOutput([IncludeDataSources(true, TestProvNam
- 		}
- 
- 		[Test]
--		public void EagerLoadReadsOutputInParentAndChildThrows([IncludeDataSources(true, TestProvName.AllPostgreSQL)] string context)
-+		public void EagerLoadReadsOutputInParentAndChildThrows([IncludeDataSources(true, TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var db     = GetDataContext(context);
- 			using var source = db.CreateLocalTable(GetSourceData());
-@@ -592,7 +592,7 @@ public void EagerLoadReadsOutputInParentAndChildThrows([IncludeDataSources(true,
- 		}
- 
- 		[Test]
--		public void EagerLoadReadsOutputInChildOnlyThrows([IncludeDataSources(true, TestProvName.AllPostgreSQL)] string context)
-+		public void EagerLoadReadsOutputInChildOnlyThrows([IncludeDataSources(true, TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var db     = GetDataContext(context);
- 			using var source = db.CreateLocalTable(GetSourceData());
-@@ -624,7 +624,7 @@ public void EagerLoadReadsOutputInChildOnlyThrows([IncludeDataSources(true, Test
- 		}
- 
- 		[Test]
--		public void OutputInSubqueryPredicate([IncludeDataSources(true, TestProvName.AllPostgreSQL)] string context)
-+		public void OutputInSubqueryPredicate([IncludeDataSources(true, TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var db     = GetDataContext(context);
- 			using var source = db.CreateLocalTable(GetSourceData());
-@@ -648,7 +648,7 @@ public void OutputInSubqueryPredicate([IncludeDataSources(true, TestProvName.All
- 		}
- 
- 		[Test]
--		public void OutputFeedsUpdate([IncludeDataSources(true, TestProvName.AllPostgreSQL)] string context)
-+		public void OutputFeedsUpdate([IncludeDataSources(true, TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var db     = GetDataContext(context);
- 			using var source = db.CreateLocalTable(GetSourceData());
-@@ -674,7 +674,7 @@ public void OutputFeedsUpdate([IncludeDataSources(true, TestProvName.AllPostgreS
- 		}
- 
- 		[Test]
--		public void UnreadOutputStillInserts([IncludeDataSources(true, TestProvName.AllPostgreSQL)] string context)
-+		public void UnreadOutputStillInserts([IncludeDataSources(true, TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var db     = GetDataContext(context);
- 			using var source = db.CreateLocalTable(GetSourceData());
-@@ -698,7 +698,7 @@ public void UnreadOutputStillInserts([IncludeDataSources(true, TestProvName.AllP
- 		}
- 
- 		[Test]
--		public void OutputCountOnly([IncludeDataSources(true, TestProvName.AllPostgreSQL)] string context)
-+		public void OutputCountOnly([IncludeDataSources(true, TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var db     = GetDataContext(context);
- 			using var source = db.CreateLocalTable(GetSourceData());
-@@ -716,7 +716,7 @@ public void OutputCountOnly([IncludeDataSources(true, TestProvName.AllPostgreSQL
- 		}
- 
- 		[Test, QueryCacheTest]
--		public void OneQueryableTwiceThenTwoCalls([IncludeDataSources(true, TestProvName.AllPostgreSQL)] string context)
-+		public void OneQueryableTwiceThenTwoCalls([IncludeDataSources(true, TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var db     = GetDataContext(context);
- 			using var target = db.CreateLocalTable<IdentityTarget>();
-@@ -750,7 +750,7 @@ public void OneQueryableTwiceThenTwoCalls([IncludeDataSources(true, TestProvName
- 		}
- 
- 		[Test, QueryCacheTest]
--		public void TwoCallsThenOneQueryableTwice([IncludeDataSources(true, TestProvName.AllPostgreSQL)] string context)
-+		public void TwoCallsThenOneQueryableTwice([IncludeDataSources(true, TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var db     = GetDataContext(context);
- 			using var target = db.CreateLocalTable<IdentityTarget>();
-@@ -787,7 +787,7 @@ public void TwoCallsThenOneQueryableTwice([IncludeDataSources(true, TestProvName
- 		}
- 
- 		[Test]
--		public void TwoIdenticalCallsInsertTwice([IncludeDataSources(true, TestProvName.AllPostgreSQL)] string context)
-+		public void TwoIdenticalCallsInsertTwice([IncludeDataSources(true, TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var db     = GetDataContext(context);
- 			using var target = db.CreateLocalTable<IdentityTarget>();
-@@ -811,7 +811,7 @@ public void TwoIdenticalCallsInsertTwice([IncludeDataSources(true, TestProvName.
- 		}
- 
- 		[Test, QueryCacheTest]
--		public void OutputQueryIsCached([IncludeDataSources(TestProvName.AllPostgreSQL)] string context)
-+		public void OutputQueryIsCached([IncludeDataSources(TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var db     = GetDataContext(context);
- 			using var target = db.CreateLocalTable<IdentityTarget>();
-@@ -835,7 +835,7 @@ public void OutputQueryIsCached([IncludeDataSources(TestProvName.AllPostgreSQL)]
- 		}
- 
- 		[Test, QueryCacheTest]
--		public void TwoOutputQueriesAreCached([IncludeDataSources(TestProvName.AllPostgreSQL)] string context)
-+		public void TwoOutputQueriesAreCached([IncludeDataSources(TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var db     = GetDataContext(context);
- 			using var target = db.CreateLocalTable<IdentityTarget>();
-@@ -870,7 +870,7 @@ public void TwoOutputQueriesAreCached([IncludeDataSources(TestProvName.AllPostgr
- 		}
- 
- 		[Test]
--		public void CompiledQueryInsertsPerInvocation([IncludeDataSources(TestProvName.AllPostgreSQL)] string context)
-+		public void CompiledQueryInsertsPerInvocation([IncludeDataSources(TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var db     = GetDataContext(context);
- 			using var target = db.CreateLocalTable<IdentityTarget>();
-@@ -894,7 +894,7 @@ public void CompiledQueryInsertsPerInvocation([IncludeDataSources(TestProvName.A
- 		}
- 
- 		[Test]
--		public void CompiledQueryTwoIdenticalCalls([IncludeDataSources(TestProvName.AllPostgreSQL)] string context)
-+		public void CompiledQueryTwoIdenticalCalls([IncludeDataSources(TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var db     = GetDataContext(context);
- 			using var target = db.CreateLocalTable<IdentityTarget>();
-@@ -916,7 +916,7 @@ public void CompiledQueryTwoIdenticalCalls([IncludeDataSources(TestProvName.AllP
- 		}
- 
- 		[Test]
--		public void CompiledConditionKeepsInsert([IncludeDataSources(TestProvName.AllPostgreSQL)] string context)
-+		public void CompiledConditionKeepsInsert([IncludeDataSources(TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var db     = GetDataContext(context);
- 			using var source = db.CreateLocalTable(GetSourceData());
-@@ -944,7 +944,7 @@ public void CompiledConditionKeepsInsert([IncludeDataSources(TestProvName.AllPos
- 		}
- 
- 		[Test]
--		public void InlineCallInQueryLambda([IncludeDataSources(true, TestProvName.AllPostgreSQL)] string context)
-+		public void InlineCallInQueryLambda([IncludeDataSources(true, TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var db     = GetDataContext(context);
- 			using var source = db.CreateLocalTable(GetSourceData());
-@@ -970,7 +970,7 @@ public void InlineCallInQueryLambda([IncludeDataSources(true, TestProvName.AllPo
- 		}
- 
- 		[Test]
--		public void ChainedOutputQueries([IncludeDataSources(true, TestProvName.AllPostgreSQL)] string context)
-+		public void ChainedOutputQueries([IncludeDataSources(true, TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var db     = GetDataContext(context);
- 			using var source = db.CreateLocalTable(GetSourceData());
-@@ -995,7 +995,7 @@ public void ChainedOutputQueries([IncludeDataSources(true, TestProvName.AllPostg
- 		}
- 
- 		[Test]
--		public void DerivedTypeTarget([IncludeDataSources(TestProvName.AllPostgreSQL)] string context)
-+		public void DerivedTypeTarget([IncludeDataSources(TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var db    = GetDataContext(context);
- 			using var table = db.CreateLocalTable<TphBase>();
-@@ -1014,7 +1014,7 @@ public void DerivedTypeTarget([IncludeDataSources(TestProvName.AllPostgreSQL)] s
- 		}
- 
- 		[Test]
--		public void AssociationOverOutput([IncludeDataSources(true, TestProvName.AllPostgreSQL)] string context)
-+		public void AssociationOverOutput([IncludeDataSources(true, TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var db     = GetDataContext(context);
- 			using var source = db.CreateLocalTable(GetSourceData());
-@@ -1035,7 +1035,7 @@ public void AssociationOverOutput([IncludeDataSources(true, TestProvName.AllPost
- 		}
- 
- 		[Test]
--		public void CorrelatedCallThrows([IncludeDataSources(TestProvName.AllPostgreSQL)] string context)
-+		public void CorrelatedCallThrows([IncludeDataSources(TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			using var db     = GetDataContext(context);
- 			using var source = db.CreateLocalTable(GetSourceData());
-@@ -1062,7 +1062,7 @@ public void CorrelatedCallThrows([IncludeDataSources(TestProvName.AllPostgreSQL)
- 		}
- 
- 		[Test]
--		public async Task EagerLoadOverOutputCommitsLoadTransaction([IncludeDataSources(TestProvName.AllPostgreSQL)] string context, [Values] EagerLoadExecution execution)
-+		public async Task EagerLoadOverOutputCommitsLoadTransaction([IncludeDataSources(TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context, [Values] EagerLoadExecution execution)
- 		{
- 			var begun     = 0;
- 			var committed = 0;
-@@ -1143,7 +1143,7 @@ public async Task EagerLoadOverOutputCommitsLoadTransaction([IncludeDataSources(
- 		}
- 
- 		[Test]
--		public async Task EagerLoadOverOutputCommitsWhenEnumerationEnds([IncludeDataSources(TestProvName.AllPostgreSQL)] string context, [Values] EnumerationEnd end)
-+		public async Task EagerLoadOverOutputCommitsWhenEnumerationEnds([IncludeDataSources(TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context, [Values] EnumerationEnd end)
- 		{
- 			using var db     = GetDataConnection(context);
- 			using var input  = db.CreateLocalTable(new[]
-@@ -1230,7 +1230,7 @@ await foreach (var row in query.AsAsyncEnumerable())
- 		}
- 
- 		[Test]
--		public async Task EagerLoadOverOutputRollsBackOnFailure([IncludeDataSources(TestProvName.AllPostgreSQL)] string context, [Values(EnumerationEnd.Completed, EnumerationEnd.AsyncCompleted, EnumerationEnd.ForEachAsync)] EnumerationEnd end)
-+		public async Task EagerLoadOverOutputRollsBackOnFailure([IncludeDataSources(TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context, [Values(EnumerationEnd.Completed, EnumerationEnd.AsyncCompleted, EnumerationEnd.ForEachAsync)] EnumerationEnd end)
- 		{
- 			using var db     = GetDataConnection(context);
- 			using var input  = db.CreateLocalTable(new[]
-@@ -1295,7 +1295,7 @@ await foreach (var row in query.AsAsyncEnumerable())
- 				.ShouldBe(0);
- 		}
- 		[Test]
--		public async Task EagerLoadOverOutputWithDetachedChildCommitsAfterReader([IncludeDataSources(TestProvName.AllPostgreSQL)] string context, [Values] bool combined, [Values(EnumerationEnd.Completed, EnumerationEnd.Break, EnumerationEnd.AsyncBreak)] EnumerationEnd end)
-+		public async Task EagerLoadOverOutputWithDetachedChildCommitsAfterReader([IncludeDataSources(TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context, [Values] bool combined, [Values(EnumerationEnd.Completed, EnumerationEnd.Break, EnumerationEnd.AsyncBreak)] EnumerationEnd end)
- 		{
- 			var committed = 0;
- 
-@@ -1369,7 +1369,7 @@ public async Task EagerLoadOverOutputWithDetachedChildCommitsAfterReader([Includ
+@@ -1524,6 +1524,33 @@ public void QueryBatchWithOutputCount([IncludeDataSources(FeatureOutputQuery)] s
  				.ShouldBe(3);
  		}
- 		[Test]
--		public void QueryBatchWithOutputCount([IncludeDataSources(TestProvName.AllPostgreSQL)] string context)
-+		public void QueryBatchWithOutputCount([IncludeDataSources(TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
- 		{
- 			var committed = 0;
  
-@@ -1407,7 +1407,7 @@ public void QueryBatchWithOutputCount([IncludeDataSources(TestProvName.AllPostgr
- 		}
- 
++		[Test]
++		public void QueryBatchWithTwoOutputCounts([IncludeDataSources(FeatureOutputQuery)] string context)
++		{
++			using var db     = GetDataConnection(context);
++			using var source = db.CreateLocalTable(GetSourceData());
++			using var target = db.CreateLocalTable<TargetTable>();
++
++			// both outputs are read by one command, so each needs a name of its own
++			var result = db.QueryBatch(() => new
++			{
++				First = source
++					.Where(s => s.Id <= 3)
++					.InsertWithOutputQuery(target, s => new TargetTable { Id = s.Id, Value = s.Value, ValueStr = s.ValueStr })
++					.Count(),
++				Second = source
++					.Where(s => s.Id > 3 && s.Id <= 5)
++					.InsertWithOutputQuery(target, s => new TargetTable { Id = s.Id, Value = s.Value, ValueStr = s.ValueStr })
++					.Count(),
++			});
++
++			result.First.ShouldBe(3);
++			result.Second.ShouldBe(2);
++			target
++				.Count()
++				.ShouldBe(5);
++		}
++
  		[Test]
--		public void QueryBatchWithOutputCollectionThrows([IncludeDataSources(TestProvName.AllPostgreSQL)] string context)
-+		public void QueryBatchWithOutputCollectionThrows([IncludeDataSources(TestProvName.AllPostgreSQL, TestProvName.AllSqlServer2008Plus)] string context)
+ 		public void QueryBatchWithOutputCollectionThrows([IncludeDataSources(FeatureOutputQuery)] string context)
  		{
- 			using var db     = GetDataConnection(context);
- 			using var source = db.CreateLocalTable(GetSourceData());
-@@ -1457,10 +1457,15 @@ static bool ProbeOutputAsSource(DataConnection db)
+@@ -1836,10 +1863,15 @@ static bool ProbeOutputAsSource(DataConnection db)
  			var table       = sb.ConvertInline("oas_probe", LinqToDB.Internal.SqlProvider.ConvertType.NameToQueryTable);
  			var id          = sb.ConvertInline("id",        LinqToDB.Internal.SqlProvider.ConvertType.NameToQueryField);
  
-+			// SQL Server has no data-modifying CTE; the provider stages the output in a table variable instead.
++			// SQL Server has no data-modifying CTE: its builder stages the output in a table variable of the same batch
 +			var sql = db.DataProvider is LinqToDB.Internal.DataProvider.SqlServer.SqlServerDataProvider
-+				? $"DECLARE @t TABLE ({id} int); INSERT INTO {table} ({id}) OUTPUT INSERTED.{id} INTO @t VALUES (1); SELECT {id} FROM @t"
++				? $"DECLARE @t TABLE ({id} INT); INSERT INTO {table} ({id}) OUTPUT INSERTED.{id} INTO @t VALUES (1); SELECT {id} FROM @t"
 +				: $"WITH t AS (INSERT INTO {table} ({id}) VALUES (1) RETURNING {id}) SELECT {id} FROM t";
 +
  			try

@@ -1,10 +1,11 @@
 # linq2db prototype: `InsertWithOutputQuery` on SQL Server
 
-A local branch on top of [linq2db#6133](https://github.com/linq2db/linq2db/pull/6133) (head `72b8d8e`) that lets
-SQL Server run the same `InsertWithOutputQuery` compositions as PostgreSQL. Not pushed anywhere.
+A local branch on linq2db master (`0935928cf`, 2026-12-19, which includes
+[linq2db#6133](https://github.com/linq2db/linq2db/pull/6133)) that lets SQL Server run the same `InsertWithOutputQuery` compositions as PostgreSQL. Not pushed anywhere.
 
 - [`0001-sqlserver-insert-output-query-table-variable.patch`](0001-sqlserver-insert-output-query-table-variable.patch):
-  the commit (`git am` it onto `feature/5717-dml-output-as-source` at `72b8d8e`).
+  the commit (`git am` it onto linq2db master at `0935928cf`).
+- [`ISSUE-5717-COMMENT-DRAFT.md`](ISSUE-5717-COMMENT-DRAFT.md): proposed comment for linq2db#5717. Not posted.
 - [`harness/`](harness/Program.cs): a console app against SQL Server that checks the generated SQL and results and
   compares timings. Build with `-p:Linq2DbSource=<path to the linq2db checkout>`; arguments are the connection
   string, then `check` or `bench <writers>`.
@@ -43,41 +44,45 @@ Changes (about 140 lines of source):
   - `SET NOCOUNT ON/OFF` keeps the affected-row count to the final statement.
   - A placeholder column covers output that nothing reads.
 - `SqlServerDataProvider`: `IsInsertOutputQuerySupported = true`.
-- Tests: `InsertWithOutputQueryTests` include `AllSqlServer2008Plus`. The `EventInput` key column is now
+- Tests: `InsertWithOutputQueryTests` include `AllSqlServer`. The `EventInput` key column is now
   `NOT NULL`, because SQL Server refuses a primary key on a nullable column. The capability probe uses the
   table-variable form on SQL Server.
 
 ## Results
 
-linq2db's own tests, local Docker SQL Server 2022 and PostgreSQL 18, net10.0:
+linq2db's own tests on master `0935928cf` plus the patch, local Docker SQL Server 2022 and PostgreSQL 18, net10.0:
 
 | Suite | Result |
 |---|---|
-| `InsertWithOutputQueryTests` (PostgreSQL 80, SQL Server 77, SQLite 4 not-supported, direct and remote) | 161 passed |
-| `_CreateData`, `CteTests`, `InsertWithOutputTests`, `InsertTests`, `MergeTests` on the same providers | 2,020 passed, 28 skipped, 1 failed* |
+| `InsertWithOutputQueryTests` (PostgreSQL, SQL Server, SQLite not-supported; direct and remote) | 209 passed |
+| The same plus a new two-outputs-in-one-batch test, `_CreateData`, `CteTests`, `InsertWithOutputTests`, `InsertTests`, `MergeTests` and the query batch tests | 3,101 passed, 53 skipped, 0 failed |
 
-\* `TestTypesInsertByMerge("PostgreSQL.18.LinqService")` fails because its `[ActiveIssue]` marker
-(linq2db#5169) expects remote and direct baselines to differ, and here they match. Unrelated to this change.
+Master targets .NET 11. That SDK was not installed, so this was built with the .NET 10 SDK through local overrides
+that are not in the patch: `global.json`, `LatestTargetFramework` = net10.0, `LangVersion` = preview,
+`Microsoft.CodeAnalysis.CSharp` 5.0.0 and `TreatWarningsAsErrors=false`. .NET 11 and other SQL Server versions are
+untested.
 
 Harness checks (SQL Server): tag source as `VALUES` and as `OPENJSON` correlate rows and tags; works with an FK on
 the tag table (impossible with composable DML); a plain `SELECT` over the output works; a failure in the second
 statement rolls back the first inside a transaction.
 
-Timings through linq2db (100 journal rows with 2 tags each per write, ms per write, local Docker):
+Timings through linq2db on the rebased code (100 journal rows with 2 tags each per write, ms per write, local
+Docker, average of 3 rounds):
 
 | Variant | 1 writer | 3 writers |
 |---|---|---|
-| two round trips, literals inlined (linq2db default) | 9.35 | 6.31 |
-| single batch + `OPENJSON` tags, literals inlined | 11.06 | 7.80 |
-| two round trips, journal rows parameterized | 7.70 | 4.53 |
-| single batch + `OPENJSON` tags, journal rows parameterized | 7.29 | 4.74 |
+| two round trips, literals inlined (linq2db default) | 9.54 | 4.26 |
+| single batch + `OPENJSON` tags, literals inlined | 11.48 | 5.41 |
+| two round trips, journal rows parameterized | 7.64 | 3.73 |
+| single batch + `OPENJSON` tags, journal rows parameterized | 7.08 | 4.76 |
 
-Against local Docker, where a round trip costs little, the single batch only ties with two round trips once the
-SQL text is stable. With inlined literals it loses, because every write compiles the larger batch. The raw
-`SqlClient` comparison in [../sqlserver-batch-bench](../sqlserver-batch-bench/Program.cs) showed a larger win
-(10.3 vs 16.4 ms), but its two-round-trip shape sent the tags as 800 parameters, so it is not like for like. Over a
-real network each chunk saves one round trip; not measured. Parameterization itself is worth 18-28% on SQL Server
-here, independent of this change.
+With inlined literals the single batch loses, because every write compiles the larger batch. Parameterized, it is
+about 7% faster with one writer and about 28% slower with three, where its rounds were noisy (4.1 to 5.6). An
+earlier run on the #6133 head had the two within about 5% of each other in both cases. So there is no speed case
+for it on a local container. Over a real network each chunk saves one round trip; not measured. The raw `SqlClient`
+comparison in [../sqlserver-batch-bench](../sqlserver-batch-bench/Program.cs) showed a larger win, but its
+two-round-trip shape sent the tags as 800 parameters, so it is not like for like. Parameterizing the journal rows
+was worth 12-20% in this run, independent of this change.
 
 ## Points for the linq2db maintainers
 

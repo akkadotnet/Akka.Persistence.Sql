@@ -74,7 +74,7 @@ What drives it (`SET STATISTICS TIME ON`):
 
 The winning combination is the same idea as PostgreSQL `UNNEST`: a fixed, small number of parameters for the tag
 rows and stable SQL text. Against this raw two-round-trip shape it saves about 37-43% per write, but that shape sent
-the tags as 800 parameters. Through linq2db, with both sides parameterized, the batch only ties with two round
+the tags as 800 parameters. Through linq2db, with both sides parameterized, the batch has no clear advantage over two round
 trips on local Docker (see [Prototype](#prototype)); the saving that remains is one round trip per chunk on a real
 network, which was not measured.
 
@@ -82,8 +82,8 @@ network, which was not measured.
 
 A working prototype of the change below, with linq2db's own `InsertWithOutputQueryTests` passing on SQL Server and
 PostgreSQL, is in [linq2db-sqlserver-prototype](linq2db-sqlserver-prototype/README.md). Measured through linq2db,
-the single batch ties with two round trips on local Docker once the SQL text is parameterized, and loses with
-inlined literals.
+the single batch is no clear win on local Docker: it loses with inlined literals, and once parameterized it was
+slightly faster with one writer and slower with three.
 
 ## A possible linq2db change
 
