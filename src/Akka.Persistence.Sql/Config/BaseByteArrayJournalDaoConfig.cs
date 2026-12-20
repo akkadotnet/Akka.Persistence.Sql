@@ -26,6 +26,8 @@ namespace Akka.Persistence.Sql.Config
             TagTableQueryableSingleStatement = config.GetBoolean("tagtable-asqueryable-single-statement", false);
             TagTableQueryableSingleStatementUnnest = config.GetBoolean("tagtable-asqueryable-single-statement-unnest", false);
 
+            TagTableQueryableTagsAsJson = config.GetBoolean("tagtable-asqueryable-tags-as-json", false);
+
             // Parse the enum-style key first, then fall back to the legacy bool key
             // for backward compatibility (true -> Inline, false -> Off).
             var modeStr = config.GetString("tagtable-asqueryable-insert-mode", null);
@@ -99,5 +101,12 @@ namespace Akka.Persistence.Sql.Config
         ///     as <c>UNNEST</c> array parameters instead of a <c>VALUES</c> row per tag.
         /// </summary>
         public bool TagTableQueryableSingleStatementUnnest { get; }
+
+        /// <summary>
+        ///     Experimental, SQL Server 2016 or later (database compatibility level 130 or higher). When the
+        ///     tag-table fast path is enabled, sends the tag rows as one JSON parameter read with
+        ///     <c>OPENJSON</c> instead of a multi-row <c>INSERT</c>.
+        /// </summary>
+        public bool TagTableQueryableTagsAsJson { get; }
     }
 }

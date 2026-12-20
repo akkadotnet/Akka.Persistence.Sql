@@ -50,6 +50,11 @@ public abstract class TagTableFastInsertSpecBase : Akka.TestKit.Xunit.TestKit
     /// </summary>
     protected virtual bool SupportsSingleStatementTagInsert => false;
 
+    /// <summary>
+    /// Whether the provider supports <c>tagtable-asqueryable-tags-as-json</c> (SQL Server only).
+    /// </summary>
+    protected virtual bool SupportsTagsAsJson => false;
+
     protected abstract string ConnectionString(string databaseId);
 
     protected abstract string ProviderName { get; }
@@ -258,6 +263,65 @@ public abstract class TagTableFastInsertSpecBase : Akka.TestKit.Xunit.TestKit
     }
 
     [Theory]
+    [InlineData(TagTableQueryableInsertMode.Parameterized, 95)]
+    [InlineData(TagTableQueryableInsertMode.Parameterized, 1000)]
+    [InlineData(TagTableQueryableInsertMode.Inline, 95)]
+    [InlineData(TagTableQueryableInsertMode.Inline, 1000)]
+    public async Task Tags_as_json_use_one_parameter_per_chunk(TagTableQueryableInsertMode mode, int events)
+    {
+        Assert.SkipUnless(SupportsTagsAsJson, "Tags as JSON are SQL Server only.");
+        await using var fixture = await Fixture.Create(this, mode, writerUuid: true, tagsAsJson: true);
+
+        var result = await fixture.WriteAtomic("pid", 1, events).WaitAsync(Deadline);
+
+        Assert.Null(result);
+        Assert.Equal(fixture.Counter.JournalInserts, fixture.Counter.TagParameters.Length);
+        Assert.All(fixture.Counter.TagParameters, p => Assert.Equal(1, p));
+        await AssertRowsAndTagsCorrelate(fixture, events);
+    }
+
+    [Fact]
+    public async Task Tags_as_json_keep_special_characters()
+    {
+        Assert.SkipUnless(SupportsTagsAsJson, "Tags as JSON are SQL Server only.");
+        var tags = new[] { "it's", "\"quoted\"", "back\\slash", "tab\tand\nnewline", "<&>+", "\u00e9\u4e2d", "\ud83d\ude80", new string('x', 64) };
+        await using var fixture = await Fixture.Create(this, TagTableQueryableInsertMode.Inline, writerUuid: true, tagsAsJson: true);
+
+        Assert.Null(await fixture.WriteAtomic("p'id\"\u00e9", 1, 1, _ => tags).WaitAsync(Deadline));
+
+        await using var connection = fixture.Factory.GetConnection();
+        var stored = await connection.GetTable<JournalTagRow>().ToListAsync();
+        Assert.Equal(tags.OrderBy(t => t, StringComparer.Ordinal), stored.Select(t => t.TagValue).OrderBy(t => t, StringComparer.Ordinal));
+        Assert.All(stored, t => Assert.Equal("p'id\"\u00e9", t.PersistenceId));
+    }
+
+    [Fact]
+    public async Task Tags_as_json_without_tags_send_no_tag_command()
+    {
+        Assert.SkipUnless(SupportsTagsAsJson, "Tags as JSON are SQL Server only.");
+        await using var fixture = await Fixture.Create(this, TagTableQueryableInsertMode.Inline, writerUuid: true, tagsAsJson: true);
+
+        Assert.Null(await fixture.WriteAtomic("pid", 1, 5, _ => Array.Empty<string>()).WaitAsync(Deadline));
+
+        Assert.Empty(fixture.Counter.TagParameters);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Tag_longer_than_the_column_fails_and_rolls_back(bool tagsAsJson)
+    {
+        Assert.SkipUnless(SupportsTagsAsJson, "Tags as JSON are SQL Server only.");
+        await using var fixture = await Fixture.Create(this, TagTableQueryableInsertMode.Inline, writerUuid: true, tagsAsJson: tagsAsJson);
+
+        var exception = await Assert.ThrowsAnyAsync<DbException>(
+            () => fixture.WriteAtomic("pid", 1, 3, _ => new[] { new string('x', 65) }).WaitAsync(Deadline));
+
+        Assert.Contains("truncated", exception.Message);
+        await AssertRowsAndTagsCorrelate(fixture, expectedRows: 0);
+    }
+
+    [Theory]
     [InlineData(TagTableQueryableInsertMode.Parameterized)]
     [InlineData(TagTableQueryableInsertMode.Inline)]
     public async Task Failure_in_a_later_command_rolls_back_the_whole_atomic_write(TagTableQueryableInsertMode mode)
@@ -317,7 +381,8 @@ public abstract class TagTableFastInsertSpecBase : Akka.TestKit.Xunit.TestKit
             bool preferParametersOnMultiRowInsert,
             int tagBatchSize,
             bool singleStatement,
-            bool unnest)
+            bool unnest,
+            bool tagsAsJson)
         {
             _spec = spec;
             var journalTable = $"fi_{_databaseId}";
@@ -333,6 +398,7 @@ public abstract class TagTableFastInsertSpecBase : Akka.TestKit.Xunit.TestKit
                 db-round-trip-max-tag-batch-size = {{tagBatchSize}}
                 tagtable-asqueryable-single-statement = {{(singleStatement ? "on" : "off")}}
                 tagtable-asqueryable-single-statement-unnest = {{(unnest ? "on" : "off")}}
+                tagtable-asqueryable-tags-as-json = {{(tagsAsJson ? "on" : "off")}}
                 use-clone-connection = false
                 default.journal {
                   table-name = "{{journalTable}}"
@@ -359,10 +425,11 @@ public abstract class TagTableFastInsertSpecBase : Akka.TestKit.Xunit.TestKit
             bool preferParametersOnMultiRowInsert = false,
             int tagBatchSize = 1000,
             bool singleStatement = false,
-            bool unnest = false)
+            bool unnest = false,
+            bool tagsAsJson = false)
         {
             var fixture = new Fixture(
-                spec, mode, writerUuid, maxParameters, preferParametersOnMultiRowInsert, tagBatchSize, singleStatement, unnest);
+                spec, mode, writerUuid, maxParameters, preferParametersOnMultiRowInsert, tagBatchSize, singleStatement, unnest, tagsAsJson);
             await fixture.Dao.InitializeTables(CancellationToken.None);
             fixture.Counter.Reset();
             return fixture;

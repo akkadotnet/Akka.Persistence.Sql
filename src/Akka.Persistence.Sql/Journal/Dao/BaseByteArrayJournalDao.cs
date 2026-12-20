@@ -10,6 +10,8 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Akka.Actor;
@@ -41,6 +43,7 @@ namespace Akka.Persistence.Sql.Journal.Dao
         private readonly bool _singleStatementTagInsert;
         private readonly int _tagInsertParametersPerRow;
         private readonly bool _unnestTags;
+        private readonly bool _tagsAsJson;
         private int _asQueryableInsertMaxParameters;
         protected readonly JournalConfig JournalConfig;
 
@@ -84,6 +87,11 @@ namespace Akka.Persistence.Sql.Journal.Dao
                 JournalConfig.ProviderName.Contains("PostgreSQL");
             _unnestTags = _singleStatementTagInsert && JournalConfig.DaoConfig.TagTableQueryableSingleStatementUnnest;
             _tagInsertParametersPerRow = _unnestTags ? 0 : TagInsertParametersPerRow(_tagTableQueryableInsertMode);
+
+            _tagsAsJson =
+                _tagTableQueryableInsertMode != TagTableQueryableInsertMode.Off &&
+                JournalConfig.DaoConfig.TagTableQueryableTagsAsJson &&
+                JournalConfig.ProviderName.Contains("SqlServer");
 
             // Due to C# rules we have to initialize WriteQueue here
             // Keeping it here vs init function prevents accidental moving of init
@@ -760,7 +768,13 @@ namespace Akka.Persistence.Sql.Journal.Dao
                 else
                     return Enumerable.Empty<JournalTagRow>();
             });
-                    
+
+            if (_tagsAsJson)
+            {
+                await InsertTagsAsJson(connection, tagsToInsert, token);
+                return;
+            }
+
             await connection.GetTable<JournalTagRow>()
                 .BulkCopyAsync(
                     new BulkCopyOptions()
@@ -770,6 +784,64 @@ namespace Akka.Persistence.Sql.Journal.Dao
                         .WithMaxBatchSize(journalConfigDaoConfig.DbRoundTripTagBatchSize),
                     tagsToInsert,
                     token);
+        }
+
+        /// <summary>
+        /// SQL Server only (<c>tagtable-asqueryable-tags-as-json</c>): inserts the tag rows from a single JSON
+        /// parameter, so the command text does not depend on the tag values or on how many there are.
+        /// </summary>
+        private static async Task InsertTagsAsJson(
+            AkkaDataConnection connection,
+            IEnumerable<JournalTagRow> tags,
+            CancellationToken token)
+        {
+            var buffer = new ArrayBufferWriter<byte>(4096);
+            var any = false;
+            using (var json = new Utf8JsonWriter(buffer))
+            {
+                json.WriteStartArray();
+                foreach (var tag in tags)
+                {
+                    any = true;
+                    json.WriteStartObject();
+                    json.WriteNumber("o", tag.OrderingId);
+                    json.WriteString("p", tag.PersistenceId);
+                    json.WriteNumber("s", tag.SequenceNumber);
+                    json.WriteString("t", tag.TagValue);
+                    json.WriteEndObject();
+                }
+
+                json.WriteEndArray();
+            }
+
+            if (!any)
+                return;
+
+            var payload = new DataParameter("tags", Encoding.UTF8.GetString(buffer.WrittenSpan), DataType.NVarChar);
+
+            // OPENJSON returns NULL for a value longer than its column, so the string columns are wider than
+            // the table's: an over-long tag then fails with the usual truncation error.
+            await connection
+                .FromSql<TagRowJson>(
+                    $"SELECT * FROM OPENJSON({payload}) WITH (OrderingId bigint '$.o', PersistenceId nvarchar(4000) '$.p', SequenceNumber bigint '$.s', Tag nvarchar(4000) '$.t')")
+                .InsertAsync(
+                    connection.GetTable<JournalTagRow>(),
+                    static x => new JournalTagRow
+                    {
+                        OrderingId = x.OrderingId,
+                        PersistenceId = x.PersistenceId,
+                        SequenceNumber = x.SequenceNumber,
+                        TagValue = x.Tag,
+                    },
+                    token);
+        }
+
+        public sealed class TagRowJson
+        {
+            public long OrderingId { get; set; }
+            public string PersistenceId { get; set; }
+            public long SequenceNumber { get; set; }
+            public string Tag { get; set; }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

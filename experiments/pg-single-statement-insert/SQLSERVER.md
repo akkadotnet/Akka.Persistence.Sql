@@ -86,6 +86,13 @@ the single batch is no clear win on local Docker: it loses with inlined literals
 about 6% faster with one writer and 25% slower with three. The slowdown is page latch contention on the last page of
 the tables, made worse by `OUTPUT INTO`; with separate tables per writer it disappears (see the prototype README).
 
+## Tags as JSON in the current two commands
+
+Keeping two commands but sending the tag rows as one `OPENJSON` parameter was confirmed through Akka's own journal
+DAO: 39-44% faster with 100-event writes and 4 tags per event, 4-7% with 2 tags, no clear difference for single events.
+It needs no linq2db change. Setting `tagtable-asqueryable-tags-as-json` on this branch, off by default; details in
+[akka-sqlserver-tag-json-bench](akka-sqlserver-tag-json-bench/README.md).
+
 ## A possible linq2db change
 
 Lower `InsertWithOutputQuery` on SQL Server to a table-variable batch instead of composable DML:

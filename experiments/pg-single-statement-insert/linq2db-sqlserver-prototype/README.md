@@ -129,7 +129,8 @@ So it comes with `OUTPUT INTO` a table variable on a table with an increasing ke
 removes it. The benchmark is close to the worst case, since every connection writes without pause.
 
 Side result: keeping two commands but sending the child rows as one `OPENJSON` parameter instead of `BulkCopy`
-`MultipleRows` was 12% faster with 3 connections (5.6 against 6.4 ms, 9 of 10 rounds). One run only.
+`MultipleRows` was 12% faster with 3 connections (5.6 against 6.4 ms, 9 of 10 rounds). Checked since through Akka's journal:
+see [../akka-sqlserver-tag-json-bench](../akka-sqlserver-tag-json-bench/README.md).
 
 ## Points for the linq2db maintainers
 
