@@ -71,6 +71,23 @@ public abstract class TagTableFastInsertSpecBase : Akka.TestKit.Xunit.TestKit
     }
 
     [Theory]
+    [InlineData(TagTableQueryableInsertMode.Parameterized, "")]
+    [InlineData(TagTableQueryableInsertMode.Inline, "")]
+    [InlineData(TagTableQueryableInsertMode.Parameterized, "custom-provider")]
+    [InlineData(TagTableQueryableInsertMode.Inline, "custom-provider")]
+    public async Task Fast_insert_uses_the_provider_resolved_from_data_options(
+        TagTableQueryableInsertMode mode, string configuredProvider)
+    {
+        await using var fixture = await Fixture.Create(
+            this, mode, writerUuid: true, configuredProvider: configuredProvider);
+
+        Assert.Null(await fixture.WriteAtomic("pid", 1, 12).WaitAsync(Deadline));
+
+        Assert.Equal(1, fixture.Counter.JournalInserts);
+        await AssertRowsAndTagsCorrelate(fixture, 12);
+    }
+
+    [Theory]
     [InlineData(TagTableQueryableInsertMode.Parameterized, true, WriteSize.ExactlyOneCommand)]
     [InlineData(TagTableQueryableInsertMode.Parameterized, true, WriteSize.OneRowOverOneCommand)]
     [InlineData(TagTableQueryableInsertMode.Parameterized, true, WriteSize.Thousand)]
@@ -104,6 +121,67 @@ public abstract class TagTableFastInsertSpecBase : Akka.TestKit.Xunit.TestKit
         Assert.Equal(events * parametersPerRow, fixture.Counter.JournalParameters.Sum());
         Assert.All(fixture.Counter.JournalParameters, p => Assert.InRange(p, 1, ProviderMaxParameters));
         await AssertRowsAndTagsCorrelate(fixture, events);
+    }
+
+    [Theory]
+    [InlineData(TagTableQueryableInsertMode.Parameterized, 1)]
+    [InlineData(TagTableQueryableInsertMode.Parameterized, 250)]
+    [InlineData(TagTableQueryableInsertMode.Inline, 1)]
+    [InlineData(TagTableQueryableInsertMode.Inline, 250)]
+    public async Task Write_without_tags_uses_bulk_copy_instead_of_the_fast_path(TagTableQueryableInsertMode mode, int events)
+    {
+        await using var fixture = await Fixture.Create(this, mode, writerUuid: true);
+
+        var result = await fixture.WriteAtomic("pid", 1, events, tagSelector: static _ => Array.Empty<string>()).WaitAsync(Deadline);
+
+        Assert.Null(result);
+        // The fast path reads generated orderings back with INSERT ... OUTPUT/RETURNING.
+        Assert.Equal(0, fixture.Counter.JournalInserts);
+        await using var connection = fixture.Factory.GetConnection();
+        var sequenceNumbers = await connection.GetTable<JournalRow>().Select(r => r.SequenceNumber).ToListAsync();
+        Assert.Equal(Enumerable.Range(1, events).Select(i => (long)i), sequenceNumbers.OrderBy(n => n));
+        Assert.Equal(0, await connection.GetTable<JournalTagRow>().CountAsync());
+    }
+
+    [Theory]
+    [InlineData(TagTableQueryableInsertMode.Parameterized)]
+    [InlineData(TagTableQueryableInsertMode.Inline)]
+    public async Task Single_tagged_event_uses_the_row_insert_path_instead_of_the_fast_path(TagTableQueryableInsertMode mode)
+    {
+        await using var fixture = await Fixture.Create(this, mode, writerUuid: true);
+
+        var result = await fixture.WriteAtomic(
+                "pid", 7, 1, tagSelector: static _ => new[] { "all", "only" })
+            .WaitAsync(Deadline);
+
+        Assert.Null(result);
+        Assert.Equal(0, fixture.Counter.JournalInserts);
+        await using var connection = fixture.Factory.GetConnection();
+        var row = await connection.GetTable<JournalRow>().SingleAsync();
+        var tags = await connection.GetTable<JournalTagRow>().ToListAsync();
+        Assert.Equal(7, row.SequenceNumber);
+        Assert.Equal(new[] { "all", "only" }, tags.Select(t => t.TagValue).OrderBy(t => t));
+        Assert.All(tags, t => Assert.Equal(row.Ordering, t.OrderingId));
+    }
+
+    [Theory]
+    [InlineData(TagTableQueryableInsertMode.Parameterized)]
+    [InlineData(TagTableQueryableInsertMode.Inline)]
+    public async Task Batch_with_one_tagged_event_among_untagged_ones_still_uses_the_fast_path(TagTableQueryableInsertMode mode)
+    {
+        await using var fixture = await Fixture.Create(this, mode, writerUuid: true);
+
+        var result = await fixture.WriteAtomic(
+                "pid", 1, 10, tagSelector: static seq => seq == 10 ? new[] { "all", "last" } : Array.Empty<string>())
+            .WaitAsync(Deadline);
+
+        Assert.Null(result);
+        Assert.Equal(1, fixture.Counter.JournalInserts);
+        await using var connection = fixture.Factory.GetConnection();
+        var row = await connection.GetTable<JournalRow>().SingleAsync(r => r.SequenceNumber == 10);
+        var tags = await connection.GetTable<JournalTagRow>().ToListAsync();
+        Assert.Equal(new[] { "all", "last" }, tags.Select(t => t.TagValue).OrderBy(t => t));
+        Assert.All(tags, t => Assert.Equal(row.Ordering, t.OrderingId));
     }
 
     [Theory]
@@ -380,6 +458,7 @@ public abstract class TagTableFastInsertSpecBase : Akka.TestKit.Xunit.TestKit
             int maxParameters,
             bool preferParametersOnMultiRowInsert,
             int tagBatchSize,
+            string? configuredProvider,
             bool singleStatement,
             bool unnest,
             bool tagsAsJson)
@@ -389,7 +468,7 @@ public abstract class TagTableFastInsertSpecBase : Akka.TestKit.Xunit.TestKit
             var tagTable = $"fi_{_databaseId}_tags";
             Counter = new JournalInsertCounter(journalTable, tagTable);
             var config = ConfigurationFactory.ParseString($$"""
-                provider-name = "{{spec.ProviderName}}"
+                provider-name = "{{configuredProvider ?? spec.ProviderName}}"
                 connection-string = "{{spec.ConnectionString(_databaseId)}}"
                 tag-write-mode = TagTable
                 tagtable-asqueryable-insert-mode = {{mode.ToString().ToLowerInvariant()}}
@@ -409,7 +488,7 @@ public abstract class TagTableFastInsertSpecBase : Akka.TestKit.Xunit.TestKit
                 """).WithFallback(SqlPersistence.DefaultJournalConfiguration);
             var journalConfig = new JournalConfig(config);
             var options = new DataOptions()
-                .UseConnectionString(journalConfig.ProviderName, journalConfig.ConnectionString)
+                .UseConnectionString(spec.ProviderName, journalConfig.ConnectionString)
                 .UseInterceptor(Counter);
             Factory = new AkkaPersistenceDataConnectionFactory(journalConfig.WithDataOptions(options));
             _materializer = ActorMaterializer.Create(spec.Sys, ActorMaterializerSettings.Create(spec.Sys));
@@ -424,12 +503,14 @@ public abstract class TagTableFastInsertSpecBase : Akka.TestKit.Xunit.TestKit
             int maxParameters = 0,
             bool preferParametersOnMultiRowInsert = false,
             int tagBatchSize = 1000,
+            string? configuredProvider = null,
             bool singleStatement = false,
             bool unnest = false,
             bool tagsAsJson = false)
         {
             var fixture = new Fixture(
-                spec, mode, writerUuid, maxParameters, preferParametersOnMultiRowInsert, tagBatchSize, singleStatement, unnest, tagsAsJson);
+                spec, mode, writerUuid, maxParameters, preferParametersOnMultiRowInsert, tagBatchSize, configuredProvider,
+                singleStatement, unnest, tagsAsJson);
             await fixture.Dao.InitializeTables(CancellationToken.None);
             fixture.Counter.Reset();
             return fixture;

@@ -68,13 +68,9 @@ namespace Akka.Persistence.Sql.Journal.Dao
             Serializer = new ByteArrayJournalSerializer(config, serializer, config.PluginConfig.TagSeparator, selfUuid);
             _deserializeFlowMapped = Serializer.DeserializeFlow().Select(MessageWithBatchMapper());
             _tagWriteMode = JournalConfig.PluginConfig.TagMode;
-            // The AsQueryable fast path only applies when tags are written exclusively to the tag table
-            // and the provider supports INSERT ... OUTPUT/RETURNING (SqlServer, PostgreSQL, SQLite).
+            // Resolve provider support from the actual connection: DataOptions can override the HOCON name.
             _tagTableQueryableInsertMode =
-                _tagWriteMode == TagMode.TagTable &&
-                (JournalConfig.ProviderName.Contains("SqlServer") ||
-                 JournalConfig.ProviderName.Contains("PostgreSQL") ||
-                 JournalConfig.ProviderName.Contains("SQLite"))
+                _tagWriteMode == TagMode.TagTable
                     ? JournalConfig.DaoConfig.TagTableQueryableInsertMode
                     : TagTableQueryableInsertMode.Off;
             _journalInsertParametersPerRow = JournalInsertParametersPerRow(
@@ -384,11 +380,22 @@ namespace Akka.Persistence.Sql.Journal.Dao
                     }
                     else
                     {
-                        switch (_tagTableQueryableInsertMode)
+                        switch (connection.SupportsTagTableQueryableInsert
+                                    ? _tagTableQueryableInsertMode
+                                    : TagTableQueryableInsertMode.Off)
                         {
                             case TagTableQueryableInsertMode.Parameterized:
                             case TagTableQueryableInsertMode.Inline:
-                                await RunFastInsertEventParams(connection, xs, token);
+                                // The fast path exists to correlate tag rows with generated orderings.
+                                // Without any tags a plain BulkCopy is cheaper: no query building and
+                                // no OUTPUT/RETURNING results to read back. For a single tagged row,
+                                // one insert returning its identity plus the tag BulkCopy is cheaper too.
+                                if (!xs.Exists(static r => r.TagArray.Length > 0))
+                                    await BulkInsertNoTagTableTags(connection, xs, JournalConfig.DaoConfig, token);
+                                else if (xs.Count == 1)
+                                    await InsertWithOrderingAndBulkInsertTags(connection, xs, JournalConfig.DaoConfig, token);
+                                else
+                                    await RunFastInsertEventParams(connection, xs, token);
                                 break;
 
                             default: // Off
@@ -711,7 +718,7 @@ namespace Akka.Persistence.Sql.Journal.Dao
                             a => a.WriterUuid,
                             a => a.PersistenceId)),
             };
-        
+
         private async Task InsertJournalEntriesWithTags(
             AkkaDataConnection connection,
             BaseByteArrayJournalDaoConfig journalConfigDaoConfig,
@@ -720,7 +727,7 @@ namespace Akka.Persistence.Sql.Journal.Dao
             IQueryable<JournalRowIns> query)
         {
             var inserted = await (this.JournalConfig.TableConfig.EventJournalTable.UseWriterUuidColumn
-                ? query.InsertWithOutputListAsync(    
+                ? query.InsertWithOutputListAsync(
                         connection.GetTable<JournalRow>(),
                         (input) =>
                             new JournalRow()
@@ -736,7 +743,7 @@ namespace Akka.Persistence.Sql.Journal.Dao
                             },
                         (inserted) => new { inserted.Ordering, inserted.PersistenceId, inserted.SequenceNumber },
                         token)
-                : 
+                :
                 query.InsertWithOutputListAsync(
                         connection.GetTable<JournalRow>(),
                         (input) =>

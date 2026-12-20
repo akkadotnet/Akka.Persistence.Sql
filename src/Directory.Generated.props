@@ -1,16 +1,9 @@
 <Project>
   <PropertyGroup>
-    <VersionPrefix>1.6.0-beta3</VersionPrefix>
-    <PackageReleaseNotes>Built against Akka.NET 1.6.0-beta3.
+    <VersionPrefix>1.6.0-beta10</VersionPrefix>
+    <PackageReleaseNotes>Built against Akka.NET 1.6.0-beta10 and Akka.Hosting 1.6.0-beta10.
 
-**Bug fix**
-
-* Fix ACKed writes that could not be recovered when events or snapshots use a source-generated (`Akka.Serialization.V2`) serializer. Under Akka.NET 1.6.0-beta2 the plugin stored a CLR type name as the manifest instead of the serializer's own manifest ([akkadotnet/akka.net#8784](https://github.com/akkadotnet/akka.net/issues/8784), fixed in Akka.NET 1.6.0-beta3). Rows already written by 1.6.0-beta2 with a CLR type name as manifest are not repaired.
-
-**Other changes**
-
-* Bump Akka.NET to 1.6.0-beta3
-* Bump Akka.Hosting, Akka.Persistence.Hosting and Akka.Cluster.Hosting to 1.6.0-beta3
-* Add a SQLite regression test for source-generated serializers</PackageReleaseNotes>
+* Bumped to Akka.NET and Akka.Hosting 1.6.0-beta10. ([#640](https://github.com/akkadotnet/Akka.Persistence.Sql/pull/640)) Akka.NET 1.6.0-beta10 changes the default `Ask` timeout from infinite to 5 seconds and moves Serialization V2 to MessagePack 4.1.1. See [Akka.NET v1.6 breaking changes](https://github.com/akkadotnet/akka.net/blob/dev/BREAKING_CHANGES_V1.6.md).
+* NuGet sorts 1.6.0-beta10 below 1.6.0-beta2 through 1.6.0-beta9. Reference this version explicitly: an update to "latest" does not offer it.</PackageReleaseNotes>
   </PropertyGroup>
 </Project>
