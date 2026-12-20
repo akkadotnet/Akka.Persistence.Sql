@@ -83,7 +83,8 @@ network, which was not measured.
 A working prototype of the change below, with linq2db's own `InsertWithOutputQueryTests` passing on SQL Server and
 PostgreSQL, is in [linq2db-sqlserver-prototype](linq2db-sqlserver-prototype/README.md). Measured through linq2db,
 the single batch is no clear win on local Docker: it loses with inlined literals, and once parameterized it was
-about 6% faster with one writer and 25% slower with three.
+about 6% faster with one writer and 25% slower with three. The slowdown is page latch contention on the last page of
+the tables, made worse by `OUTPUT INTO`; with separate tables per writer it disappears (see the prototype README).
 
 ## A possible linq2db change
 

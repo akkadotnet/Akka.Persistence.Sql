@@ -8,7 +8,7 @@ A local branch on linq2db master (`0935928cf`, 2026-12-19, which includes
 - [`ISSUE-5717-COMMENT-DRAFT.md`](ISSUE-5717-COMMENT-DRAFT.md): proposed comment for linq2db#5717. Not posted.
 - [`harness/`](harness/Program.cs): a console app against SQL Server that checks the generated SQL and results and
   compares timings. Build with `-p:Linq2DbSource=<path to the linq2db checkout>`; arguments are the connection
-  string, then `check` or `bench <writers>`.
+  string, then `check`, `bench <writers>` or `diag <writers> <variants> <rounds>` (waits and cost per statement).
 
 ## What it does
 
@@ -84,10 +84,52 @@ Measured in a pre-sized user database (full recovery, compatibility level 160) w
 measurement. Earlier numbers (2026-10-31, and the first run on 2026-12-19) are superseded: they ran in `tempdb`,
 which does not flush the log on commit, with only 3 rounds.
 
-There is no speed case for the batch on a local container. Why it falls behind with 3 connections is not known.
+There is no speed case for the batch on a local container.
 Over a real network each chunk saves one round trip; not measured. The raw `SqlClient` comparison in
 [../sqlserver-batch-bench](../sqlserver-batch-bench/Program.cs) also ran in `tempdb`, and its two-round-trip shape
 sent the tags as 800 parameters, so it is not like for like.
+
+### Why the batch falls behind with several connections
+
+Measured 2026-12-19 with the harness's `diag` mode: session wait stats, `dm_exec_query_stats` and
+`dm_db_index_operational_stats`, 10 rounds, 3 connections, `Parameterize()` unless noted. Times differ a little from
+the table above because `diag` recreates the tables and clears the plan cache before each measurement.
+
+All connections append to the same last page of `journal` and of `tags`, because both keys only increase. They queue
+for that page (`PAGELATCH_EX`), and the batch queues more than the two commands do:
+
+| 3 connections | Two commands | Single batch | Batch vs two commands |
+|---|---|---|---|
+| Shared tables, ms per write (3 runs) | 5.3 / 6.4 / 7.0 | 7.3 / 7.3 / 7.4 | 25% / 18% / 17% slower |
+| Shared tables, `PAGELATCH_EX` waits per write | 57-70 | 90-99 | |
+| **Own tables per connection**, ms per write | 3.5 | 3.3 | **6% faster** (10 of 10 rounds) |
+| Own tables, inlined values | 4.3 | 5.3 | 22% slower (compilation, as with 1 connection) |
+
+The table variable makes the parent insert slower, not contended itself. The parent insert alone, returning the same
+rows to the client either way:
+
+| Parent insert only | `OUTPUT` to the client | `OUTPUT INTO` table variable, then `SELECT` |
+|---|---|---|
+| Server time, 1 connection | 0.37 ms | 0.53 ms |
+| Page latch waits on `journal`, 3 connections | 43 per write | 60 per write |
+| ms per write, 3 connections | 4.3 | 6.2 (40% slower) |
+
+The likely mechanism: each row is also written to the table variable, so the insert stays on the hot page for longer
+and meets other writers more often. Waits grow in about the same proportion as the insert's uncontended time.
+
+Ruled out or no help:
+
+- `tempdb` contention from the table variable: 0.04 ms per write with own tables. It does appear with 8 connections
+  (about 1.7 ms per write), where the batch is 13% slower on shared tables and 14% slower on own tables.
+- The two inserts running back to back: a pause between them left the waits almost unchanged (91 against 98).
+- Sorting the child rows before they reach `tags`: no difference.
+- `OPTIMIZE_FOR_SEQUENTIAL_KEY = ON` on both tables: the batch is still 23% slower.
+
+So it comes with `OUTPUT INTO` a table variable on a table with an increasing key, and nothing tried in the prototype
+removes it. The benchmark is close to the worst case, since every connection writes without pause.
+
+Side result: keeping two commands but sending the child rows as one `OPENJSON` parameter instead of `BulkCopy`
+`MultipleRows` was 12% faster with 3 connections (5.6 against 6.4 ms, 9 of 10 rounds). One run only.
 
 ## Points for the linq2db maintainers
 
