@@ -1,0 +1,6 @@
+<Project>
+  <!-- Experiment tools and harnesses, not packages. CI packs every project it finds. -->
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+</Project>
