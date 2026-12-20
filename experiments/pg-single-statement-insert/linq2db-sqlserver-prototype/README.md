@@ -5,7 +5,6 @@ A local branch on linq2db master (`0935928cf`, 2026-12-19, which includes
 
 - [`0001-sqlserver-insert-output-query-table-variable.patch`](0001-sqlserver-insert-output-query-table-variable.patch):
   the commit (`git am` it onto linq2db master at `0935928cf`).
-- [`ISSUE-5717-COMMENT-DRAFT.md`](ISSUE-5717-COMMENT-DRAFT.md): proposed comment for linq2db#5717. Not posted.
 - [`harness/`](harness/Program.cs): a console app against SQL Server that checks the generated SQL and results and
   compares timings. Build with `-p:Linq2DbSource=<path to the linq2db checkout>`; arguments are the connection
   string, then `check`, `bench <writers>` or `diag <writers> <variants> <rounds>` (waits and cost per statement).
