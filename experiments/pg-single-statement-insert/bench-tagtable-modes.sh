@@ -3,8 +3,6 @@
 # Usage: bench-tagtable-modes.sh <postgres|sqlserver|sqlite> <outdir>
 # Each spec runs in its own process (and, for PostgreSQL and SQL Server, its own container); its tests share
 # that process, but every test creates its own database. Pass 2 runs the specs in reverse order.
-# Persist is only run for off and the two-round-trip specs: since #617 a single tagged event takes the off
-# path in every fast-path variant, so the other variants run the same code there.
 # AKKA_PERSISTENCE_SQL_BENCH_ITERATIONS defaults to 21 here.
 set -u
 DB="$1"; OUT="$2"
@@ -28,7 +26,6 @@ case "$DB" in
     SPECS=("" AsQueryable AsQueryableParameterized) ;;
   *) echo "unknown database: $DB" >&2; exit 2 ;;
 esac
-PERSIST_SPECS=" Off AsQueryable AsQueryableParameterized "
 SUM="$OUT/$DB.txt"; : > "$SUM"
 for pass in $PASSES; do
   order=("${SPECS[@]}")
@@ -40,7 +37,6 @@ for pass in $PASSES; do
     cls="Akka.Persistence.Sql.Benchmark.Tests.$PREFIX${spec}TaggedJournalPerfSpec"
     filter=""; tests=""
     for test in $TESTS; do
-      if [ "$test" = Persist ] && [[ "$PERSIST_SPECS" != *" $name "* ]]; then continue; fi
       filter="${filter:+$filter|}FullyQualifiedName=$cls.PersistenceActor_performance_must_measure_$test"
       tests="$tests $test"
     done
