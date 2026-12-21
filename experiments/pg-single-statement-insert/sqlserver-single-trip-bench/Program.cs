@@ -16,6 +16,7 @@ using Akka.Persistence.Sql.Config;
 using Akka.Persistence.Sql.Db;
 using Akka.Persistence.Sql.Journal.Dao;
 using Akka.Streams;
+using Akka.Streams.Dsl;
 using Microsoft.Data.SqlClient;
 using static Shared;
 
@@ -27,10 +28,67 @@ if (mode == "json")
     return;
 }
 
+if (mode == "begin")
+{
+    // Does BeginTransactionAsync return before the server has answered?
+    await using var c = new SqlConnection(cs);
+    await c.OpenAsync();
+    await using var db2 = new LinqToDB.Data.DataConnection(Linq2DbShapes.Options(cs));
+    for (var i = 0; i < 6; i++)
+    {
+        var t0 = Stopwatch.GetTimestamp();
+        var pending = c.BeginTransactionAsync();
+        var sync = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+        var done = pending.IsCompleted;
+        await using var tx = await pending;
+        var total = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+        var t1 = Stopwatch.GetTimestamp();
+        var lp = db2.BeginTransactionAsync();
+        var lsync = Stopwatch.GetElapsedTime(t1).TotalMilliseconds;
+        var ldone = lp.IsCompleted;
+        await using var ltx = await lp;
+        Console.WriteLine($"SqlConnection.BeginTransactionAsync: {sync:F2} ms before returning (completed: {done}), {total:F2} ms total; DataConnection.BeginTransactionAsync: {lsync:F2} ms before returning (completed: {ldone})");
+        await tx.RollbackAsync();
+        await ltx.RollbackAsync();
+    }
+    return;
+}
+
 var rounds = int.Parse(args[2]);
 var only = args.Length > 3 ? args[3] : "";
 var sys = ActorSystem.Create("bench", "akka.loglevel = WARNING");
 var materializer = ActorMaterializer.Create(sys, ActorMaterializerSettings.Create(sys));
+// The DAO's write path: one queue feeding SelectAsync(parallelism 3), which emits in order. "-queue" sends harness
+// writes through the same shape; "-queue-unordered" uses SelectAsyncUnordered instead.
+ISourceQueueWithComplete<(Func<Task> Write, TaskCompletionSource Done)> MakeGate(bool ordered, bool offload = false)
+{
+    var src = Akka.Streams.Dsl.Source.Queue<(Func<Task> Write, TaskCompletionSource Done)>(5000, OverflowStrategy.DropNew);
+    Func<(Func<Task> Write, TaskCompletionSource Done), Task<Akka.NotUsed>> run = async x =>
+    {
+        try
+        {
+            var started = Stopwatch.GetTimestamp();
+            Shared.Probe.Value = (Environment.CurrentManagedThreadId, started);
+            var task = offload ? Task.Run(x.Write) : x.Write();
+            Shared.Probe.Value = null;
+            lock (Shared.SyncPrefix) Shared.SyncPrefix.Add(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            await task;
+            x.Done.TrySetResult();
+        } catch (Exception e) { x.Done.TrySetException(e); }
+        return Akka.NotUsed.Instance;
+    };
+    var flow = ordered ? src.SelectAsync(3, run) : src.SelectAsyncUnordered(3, run);
+    return flow.ToMaterialized(Akka.Streams.Dsl.Sink.Ignore<Akka.NotUsed>(), Akka.Streams.Dsl.Keep.Left).Run(materializer);
+}
+var orderedGate = MakeGate(true);
+var unorderedGate = MakeGate(false);
+var offloadGate = MakeGate(true, offload: true); // the write starts on the thread pool, not on the stage's thread
+async Task ThroughGate(ISourceQueueWithComplete<(Func<Task> Write, TaskCompletionSource Done)> gate, Func<Task> write)
+{
+    var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    if (await gate.OfferAsync((write, done)) is not QueueOfferResult.Enqueued) throw new Exception("gate rejected write");
+    await done.Task;
+}
 
 (string Name, int Clients, int Events, int Writes, int Tags)[] scenarios =
 [
@@ -79,6 +137,7 @@ foreach (var s in scenarios.Where(x => x.Name.Contains(only)))
             await Exec($"TRUNCATE TABLE {t}; TRUNCATE TABLE {t}_tags; CHECKPOINT; DBCC FREEPROCCACHE WITH NO_INFOMSGS");
             var events = s.Clients * s.Events * s.Writes;
             var counters = await Counters();
+            var trace = only != "" ? await TraceStart() : null;
             var sw = Stopwatch.StartNew();
             await Task.WhenAll(Enumerable.Range(0, s.Clients).Select(async c =>
             {
@@ -88,6 +147,8 @@ foreach (var s in scenarios.Where(x => x.Name.Contains(only)))
                 await using var db = new LinqToDB.Data.DataConnection(Linq2DbShapes.Options(cs));
                 if (v.StartsWith("raw-"))
                     await connection.OpenAsync();
+                if (v.EndsWith("-stagger"))
+                    await Task.Delay(c * 5); // offset the clients' start so their writes are out of phase
                 for (var w = 0; w < s.Writes; w++)
                 {
                     var first = (long)w * s.Events + 1;
@@ -106,6 +167,14 @@ foreach (var s in scenarios.Where(x => x.Name.Contains(only)))
                         await using var perWrite = new LinqToDB.Data.DataConnection(Linq2DbShapes.Options(cs));
                         await Linq2DbShapes.Write(perWrite, v[..^"-conn".Length], t, pid, first, s.Events, tags);
                     }
+                    else if (v.EndsWith("-queue-taskrun"))
+                        await ThroughGate(offloadGate, () => Linq2DbShapes.Write(db, v[..^"-queue-taskrun".Length], t, pid, first, s.Events, tags));
+                    else if (v.EndsWith("-queue-unordered"))
+                        await ThroughGate(unorderedGate, () => Linq2DbShapes.Write(db, v[..^"-queue-unordered".Length], t, pid, first, s.Events, tags));
+                    else if (v.EndsWith("-queue"))
+                        await ThroughGate(orderedGate, () => Linq2DbShapes.Write(db, v[..^"-queue".Length], t, pid, first, s.Events, tags));
+                    else if (v.EndsWith("-stagger"))
+                        await Linq2DbShapes.Write(db, v[..^"-stagger".Length], t, pid, first, s.Events, tags);
                     else if (v.StartsWith("l2-"))
                         await Linq2DbShapes.Write(db, v, t, pid, first, s.Events, tags);
                     else
@@ -117,6 +186,26 @@ foreach (var s in scenarios.Where(x => x.Name.Contains(only)))
             if (only != "")
             {
                 Console.WriteLine($"  {v,-26} round {round}: {sw.Elapsed.TotalMilliseconds * 1000 / events,7:F1} us/event, {after.Requests - counters.Requests} requests, {after.Commits - counters.Commits} commits, latch waits/ms journal {await Scalar($"SELECT SUM(page_latch_wait_count) FROM sys.dm_db_index_operational_stats(DB_ID(), OBJECT_ID('{t}'), NULL, NULL)")}/{await Scalar($"SELECT SUM(page_latch_wait_in_ms) FROM sys.dm_db_index_operational_stats(DB_ID(), OBJECT_ID('{t}'), NULL, NULL)")}, tags {await Scalar($"SELECT SUM(page_latch_wait_count) FROM sys.dm_db_index_operational_stats(DB_ID(), OBJECT_ID('{t}_tags'), NULL, NULL)")}/{await Scalar($"SELECT SUM(page_latch_wait_in_ms) FROM sys.dm_db_index_operational_stats(DB_ID(), OBJECT_ID('{t}_tags'), NULL, NULL)")}");
+                if (trace != null)
+                    await TraceReport(trace, t);
+                lock (Shared.SyncPrefix)
+                {
+                    if (Shared.SyncPrefix.Count > 0)
+                    {
+                        var sp = Shared.SyncPrefix.OrderBy(x => x).ToList();
+                        Console.WriteLine($"      synchronous part of each write on the stage thread: p50 {sp[sp.Count / 2]:F2} ms, p90 {sp[sp.Count * 9 / 10]:F2} ms, max {sp[^1]:F2} ms");
+                        Shared.SyncPrefix.Clear();
+                    }
+                }
+                lock (Shared.Marks)
+                {
+                    foreach (var g in Shared.Marks.GroupBy(m => m.Phase))
+                    {
+                        var ms = g.Select(m => m.Ms).OrderBy(x => x).ToList();
+                        Console.WriteLine($"      {g.Key,-24} after p50 {ms[ms.Count / 2]:F2} ms, still on the stage thread in {100.0 * g.Count(m => m.OnStage) / g.Count():F0}% of writes");
+                    }
+                    Shared.Marks.Clear();
+                }
                 await using var qc = new SqlConnection(cs);
                 await qc.OpenAsync();
                 await using var qs = new SqlCommand($"""
@@ -241,7 +330,7 @@ static async Task WriteJoinBackParams(SqlConnection connection, SqlTransaction t
     {
         if (i > 0) sql.Append(',');
         sql.Append($"(@c{i}, @p{i}, @s{i}, 0, @m{i}, @f{i}, @d{i}, @w{i})");
-        cmd.Parameters.Add(new SqlParameter($"@c{i}", SqlDbType.BigInt) { Value = 638700000000000000L + i });
+        cmd.Parameters.Add(new SqlParameter($"@c{i}", SqlDbType.BigInt) { Value = DateTime.UtcNow.Ticks });
         cmd.Parameters.Add(new SqlParameter($"@p{i}", SqlDbType.NVarChar, 255) { Value = pid });
         cmd.Parameters.Add(new SqlParameter($"@s{i}", SqlDbType.BigInt) { Value = first + i });
         cmd.Parameters.Add(new SqlParameter($"@m{i}", SqlDbType.VarBinary, -1) { Value = message });
@@ -263,7 +352,7 @@ static async Task WriteJoinBackParams(SqlConnection connection, SqlTransaction t
 async Task Check()
 {
     var odd = new[] { "it's", "\"q\"", "back\\slash", "\u00e9\u4e2d", "\ud83d\ude80" };
-    foreach (var v in variants.Where(x => !x.StartsWith("dao-") && !x.EndsWith("-serial") && !x.EndsWith("-conn")))
+    foreach (var v in variants.Where(x => !x.StartsWith("dao-") && !x.EndsWith("-serial") && !x.EndsWith("-conn") && !x.EndsWith("-stagger") && !x.Contains("-queue")))
     {
         var t = tables[v];
         await Exec($"TRUNCATE TABLE {t}; TRUNCATE TABLE {t}_tags");
@@ -299,6 +388,78 @@ async Task Verify(string t, long rows, long tags, string what)
         throw new Exception($"{what}: {r} rows, {c} correlated of {all} tags; expected {rows} and {tags}");
 }
 
+// Extended Events trace of every completed RPC/batch in the database, to see server-side when each statement ran.
+async Task<string> TraceStart()
+{
+    var name = "st_trace_" + Guid.NewGuid().ToString("N")[..8];
+    await Exec($"""
+        CREATE EVENT SESSION {name} ON SERVER
+        ADD EVENT sqlserver.rpc_completed(ACTION(sqlserver.session_id) WHERE sqlserver.database_name = N'bench'),
+        ADD EVENT sqlserver.sql_batch_completed(ACTION(sqlserver.session_id) WHERE sqlserver.database_name = N'bench')
+        ADD TARGET package0.event_file(SET filename = N'/var/opt/mssql/log/{name}.xel')
+        WITH (MAX_DISPATCH_LATENCY = 1 SECONDS, EVENT_RETENTION_MODE = NO_EVENT_LOSS);
+        ALTER EVENT SESSION {name} ON SERVER STATE = START;
+        """);
+    return name;
+}
+
+async Task TraceReport(string name, string t)
+{
+    await Exec($"ALTER EVENT SESSION {name} ON SERVER STATE = STOP");
+    var events = new List<(int Session, DateTime End, long DurationUs, string Text)>();
+    await using (var c = new SqlConnection(cs))
+    {
+        await c.OpenAsync();
+        await using var q = new SqlCommand($"""
+            SELECT x.value('(event/action[@name="session_id"]/value)[1]', 'int'),
+                   x.value('(event/@timestamp)[1]', 'datetime2(7)'),
+                   x.value('(event/data[@name="duration"]/value)[1]', 'bigint'),
+                   LEFT(COALESCE(x.value('(event/data[@name="statement"]/value)[1]', 'nvarchar(max)'),
+                                 x.value('(event/data[@name="batch_text"]/value)[1]', 'nvarchar(max)')), 300)
+            FROM (SELECT CAST(event_data AS xml) x FROM sys.fn_xe_file_target_read_file(N'/var/opt/mssql/log/{name}*.xel', NULL, NULL, NULL)) e
+            """, c) { CommandTimeout = 120 };
+        await using var r = await q.ExecuteReaderAsync();
+        while (await r.ReadAsync())
+            events.Add((r.GetInt32(0), r.GetDateTime(1), r.GetInt64(2), r.IsDBNull(3) ? "" : r.GetString(3)));
+    }
+    await Exec($"DROP EVENT SESSION {name} ON SERVER");
+
+    var inserts = events.Where(e => e.Text.Contains(t) && e.Text.Contains("INSERT", StringComparison.OrdinalIgnoreCase))
+        .Select(e => (e.Session, Start: e.End.AddTicks(-e.DurationUs * 10), e.End, Tags: e.Text.Contains(t + "_tags"))).OrderBy(e => e.Start).ToList();
+    if (inserts.Count == 0)
+    {
+        Console.WriteLine("      trace: no insert statements");
+        return;
+    }
+    // Share of each statement's time during which another session's insert statement was also running.
+    var (all, allPct) = Overlap(false);
+    var (same, samePct) = Overlap(true);
+    (double Total, double Pct) Overlap(bool sameTable)
+    {
+    double total = 0, overlapped = 0;
+    foreach (var e in inserts)
+    {
+        total += (e.End - e.Start).TotalMilliseconds;
+        var others = inserts.Where(o => o.Session != e.Session && (!sameTable || o.Tags == e.Tags) && o.Start < e.End && o.End > e.Start)
+            .Select(o => (S: o.Start < e.Start ? e.Start : o.Start, E: o.End > e.End ? e.End : o.End)).OrderBy(o => o.S);
+        DateTime? cs0 = null, ce0 = null;
+        foreach (var o in others)
+        {
+            if (ce0 == null || o.S > ce0) { if (ce0 != null) overlapped += (ce0.Value - cs0!.Value).TotalMilliseconds; cs0 = o.S; ce0 = o.E; }
+            else if (o.E > ce0) ce0 = o.E;
+        }
+        if (ce0 != null) overlapped += (ce0.Value - cs0!.Value).TotalMilliseconds;
+    }
+    return (total, 100 * overlapped / total);
+    }
+    var total = all;
+    var sessions = inserts.Select(e => e.Session).Distinct().Count();
+    // Gaps between one session's consecutive statements show how the client paces its writes.
+    var gaps = inserts.GroupBy(e => e.Session).SelectMany(g => g.Zip(g.Skip(1), (a, b) => (b.Start - a.End).TotalMilliseconds)).OrderBy(x => x).ToList();
+    var otherCalls = events.Count(e => !(e.Text.Contains(t) && e.Text.Contains("INSERT", StringComparison.OrdinalIgnoreCase)));
+    Console.WriteLine($"      trace: {inserts.Count} insert statements on {sessions} sessions, {otherCalls} other calls, mean {total / inserts.Count:F2} ms, overlapped {allPct:F0}% of statement time ({samePct:F0}% with the same table), gap between a session's statements p50 {gaps[gaps.Count / 2]:F2} ms p10 {gaps[gaps.Count / 10]:F2} ms");
+}
+
 async Task Exec(string sql)
 {
     await using var connection = new SqlConnection(cs);
@@ -331,6 +492,15 @@ static string Change(List<double> a, List<double> b)
 static class Shared
 {
     public static readonly SemaphoreSlim SerialGate = new(1);
+    public static readonly List<double> SyncPrefix = [];
+    // Phase timings of a gated write: time since the stage invoked it, and whether still on the stage's thread.
+    public static readonly AsyncLocal<(int Thread, long Start)?> Probe = new();
+    public static readonly List<(string Phase, double Ms, bool OnStage)> Marks = [];
+    public static void Mark(string phase)
+    {
+        if (Probe.Value is not { } p) return;
+        lock (Marks) Marks.Add((phase, Stopwatch.GetElapsedTime(p.Start).TotalMilliseconds, Environment.CurrentManagedThreadId == p.Thread));
+    }
     public const string RowColumns = "created, persistence_id, sequence_number, deleted, message, manifest, identifier, writer_uuid";
     public const string RowSource = """
         OPENJSON(@rows) WITH (i int '$.i', p nvarchar(255) '$.p', s bigint '$.s', c bigint '$.c', m varbinary(max) '$.m',
@@ -352,7 +522,7 @@ static class Shared
                 json.WriteNumber("i", i);
                 json.WriteString("p", pid);
                 json.WriteNumber("s", first + i);
-                json.WriteNumber("c", 638700000000000000L + i);
+                json.WriteNumber("c", DateTime.UtcNow.Ticks);
                 json.WriteBase64String("m", message);
                 json.WriteString("f", "");
                 json.WriteNumber("d", 1);

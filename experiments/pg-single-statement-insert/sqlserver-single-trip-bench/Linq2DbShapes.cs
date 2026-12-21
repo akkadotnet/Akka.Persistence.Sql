@@ -56,7 +56,7 @@ static class Linq2DbShapes
     private static List<JournalIns> Rows(string pid, long first, int count)
         => Enumerable.Range(0, count).Select(i => new JournalIns
         {
-            Created = 638700000000000000L + i, PersistenceId = pid, SequenceNumber = first + i,
+            Created = DateTime.UtcNow.Ticks, PersistenceId = pid, SequenceNumber = first + i,
             Message = new byte[100], Manifest = "", Identifier = 1, WriterUuid = "writer",
         }).ToList();
 
@@ -69,6 +69,7 @@ static class Linq2DbShapes
     public static async Task Write(DataConnection db, string v, string t, string pid, long first, int count, string[] tags)
     {
         await using var tx = await db.BeginTransactionAsync();
+        Shared.Mark("transaction begun");
         var rows = Rows(pid, first, count);
         var journal = db.GetTable<Journal>().TableName(t);
         var tagTable = db.GetTable<Tag>().TableName(t + "_tags");
@@ -79,7 +80,11 @@ static class Linq2DbShapes
                 var inserted = new List<(long, string, long)>(count);
                 await foreach (var j in rows.AsQueryable(db, static b => b.Parameterize())
                                    .InsertWithOutputAsync(journal, Setter, j => new { j.Ordering, j.PersistenceId, j.SequenceNumber }))
+                {
+                    if (inserted.Count == 0) Shared.Mark("first OUTPUT row read");
                     inserted.Add((j.Ordering, j.PersistenceId, j.SequenceNumber));
+                }
+                Shared.Mark("journal insert done");
                 var p = new DataParameter("tags", Shared.TagsJson(inserted, tags), DataType.NVarChar);
                 await db.FromSql<TagJson>($"SELECT * FROM OPENJSON({p}) WITH (O bigint '$.o', P nvarchar(4000) '$.p', S bigint '$.s', T nvarchar(4000) '$.t')")
                     .InsertAsync(tagTable, x => new Tag { OrderingId = x.O, PersistenceId = x.P, SequenceNumber = x.S, TagValue = x.T });

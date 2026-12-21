@@ -28,12 +28,62 @@ Not expressible as composed LINQ in this linq2db build: one round trip needs `In
 which only the [prototype](../linq2db-sqlserver-prototype/README.md) has (table-variable batch, slower under
 concurrency). `ExecuteAsync` with hand-written SQL is the linq2db way to do it today.
 
-**The DAO rows are not comparable with the `l2-` rows at 3 clients.** The DAO's statements show elapsed time equal
-to CPU time and no new page-latch waits, so its three writers never overlap in the database, while the harness's
-writers do and wait on the last page of both tables (elapsed 4.5-12 ms against 2.3-5.6 ms CPU per statement). With
-the same SQL, requests and commits, `dao-json` is 63-94% faster. Why the DAO's writes do not overlap is not known
-(candidates: `use-clone-connection`, the write queue's timing). A single-round-trip path has to be measured inside
-the DAO before any conclusion about Akka with several writers.
+**The ungated `l2-` rows are not comparable with the DAO at 3 clients.** The harness's three clients write in
+lockstep and convoy on the last page of both tables; the DAO's writes are spaced apart. See the next section.
+
+## Why the DAO is faster with 3 clients (2026-12-20)
+
+An Extended Events trace of every statement (start, end, session) showed that the DAO's writes do overlap in the
+database, but mostly with another session's statement on the *other* table: about 40% of a statement's time
+overlaps another writer on the same table, against 77-94% for the ungated harness. Same SQL text, same plans
+(narrow clustered-index insert), same session SET options, same driver; neither a connection per write (`-conn`),
+nor real increasing `created` values, nor a one-off 5 ms start offset (`-stagger`) changed the harness's result.
+
+What spaces the DAO's writes out is its write queue. `SelectAsync(parallelism)` invokes each write on the stream
+stage's single thread, and everything a write does synchronously runs there, one write at a time:
+
+- `BeginTransactionAsync` completes synchronously in `Microsoft.Data.SqlClient` (the base `DbConnection`
+  implementation), so the `BEGIN TRANSACTION` round trip blocks the stage thread (about 0.5-0.7 ms here).
+- linq2db then builds and sends the 100-row parameterized insert before its first real await.
+
+Together that is about 3-3.5 ms per write (p50) on the stage thread. Successive writes therefore start at least that
+far apart, which keeps the writers out of phase and avoids the page-latch convoy. Sending the harness's writes
+through the same stream shape reproduces the DAO's numbers; `SelectAsyncUnordered` does too (ordering is not the
+cause); offloading the write with `Task.Run` inside the stage removes the effect (134 µs/event, 94% same-table
+overlap):
+
+| 3 clients, 100 ev., 2 tags | µs/event | same-table overlap | journal latch waits |
+|---|---|---|---|
+| `dao-json` | 56-63 | 33-44% | none new |
+| `l2-output-json` (no gate) | 97-108 | 85-88% | about 10,000 per run |
+| `l2-output-json-queue` (DAO's stream shape) | 56-59 | 38-44% | 0 |
+| `l2-output-json-queue-unordered` | 55-58 | 41-44% | about 0 |
+| `l2-output-json-queue-taskrun` (write started on the thread pool) | 131-148 | 92-94% | about 20,000 per run |
+
+The PR #612 channel mode keeps `SelectAsync` on a stream stage, so it keeps this behaviour. A side effect is that
+the stage thread is busy for those ~3 ms per write, which caps one journal at roughly 300 writes/s in this setup
+whatever `parallelism` is set to.
+
+### Single round trip with the DAO's pacing
+
+All linq2db variants through the DAO's stream shape (`-queue`), µs per event, median of 8:
+
+| Variant | Round trips | 3 clients, 100 ev., 2 tags | 3 clients, 100 ev., 4 tags |
+|---|---|---|---|
+| `dao-json` | 2 | 59.7 | 81.7 |
+| `l2-output-json-queue` | 2 | 58.7 | 74.2 |
+| `l2-join-back-queue` | 2 | 57.8 | 80.0 |
+| `l2-execute-join-back-queue` | 1 | 64.1 | 76.8 |
+| `l2-execute-join-back` (no gate) | 1 | 91.1 | 108.3 |
+
+With the DAO's pacing the single round trip gains nothing at 3 clients (+9% and +3.5% against the same SQL in two
+round trips). Its writers overlap on the same table again (median 94% against 46%): it has much less synchronous
+work before its first await, so the stage spaces its writes less, and the journal and tag inserts share one request.
+The single round trip only pays with one writer (20-22% faster, above).
+
+Variants: suffix `-queue` (DAO's stream shape), `-queue-unordered`, `-queue-taskrun`, `-stagger`, `-conn`,
+`-serial`. Mode `begin` checks whether `BeginTransactionAsync` returns before the server answers. A scenario filter
+also runs the Extended Events trace and prints the overlap figures.
 
 ## Raw SqlClient (for reference)
 
