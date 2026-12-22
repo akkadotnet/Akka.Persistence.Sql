@@ -318,6 +318,76 @@ public abstract class TagTableFastInsertSpecBase : Akka.TestKit.Xunit.TestKit
     }
 
     [Theory]
+    [InlineData(TagTableQueryableInsertMode.Parameterized)]
+    [InlineData(TagTableQueryableInsertMode.Inline)]
+    public async Task Single_statement_event_whose_tags_exceed_the_limit_falls_back_to_two_commands(TagTableQueryableInsertMode mode)
+    {
+        Assert.SkipUnless(SupportsSingleStatementTagInsert, "Single-statement tag insert is PostgreSQL only.");
+        const int maxParameters = 60;
+        // Event 3 alone needs more parameters than one command may hold in the VALUES form.
+        var manyTags = Enumerable.Range(0, 40).Select(i => $"tag-{i}").ToArray();
+        await using var fixture = await Fixture.Create(
+            this, mode, writerUuid: true, maxParameters: maxParameters, singleStatement: true);
+
+        var result = await fixture.WriteAtomic(
+                "pid", 1, 6, tagSelector: seq => seq == 3 ? manyTags : new[] { "all" })
+            .WaitAsync(Deadline);
+
+        Assert.Null(result);
+        Assert.All(fixture.Counter.CombinedParameters, p => Assert.InRange(p, 1, maxParameters));
+        // Event 3 went as a journal insert reading its ordering back, then a separate tag insert, which
+        // BulkCopy keeps within the limit (literal values by default, so possibly no parameters at all).
+        Assert.Equal(1, fixture.Counter.JournalInserts);
+        Assert.NotEmpty(fixture.Counter.TagParameters);
+        Assert.All(fixture.Counter.TagParameters, p => Assert.InRange(p, 0, maxParameters));
+        await using var connection = fixture.Factory.GetConnection();
+        var rows = await connection.GetTable<JournalRow>().ToListAsync();
+        var tags = await connection.GetTable<JournalTagRow>().ToListAsync();
+        Assert.Equal(6, rows.Count);
+        foreach (var row in rows)
+        {
+            var expected = row.SequenceNumber == 3 ? manyTags : new[] { "all" };
+            Assert.Equal(expected.OrderBy(t => t), tags.Where(t => t.OrderingId == row.Ordering).Select(t => t.TagValue).OrderBy(t => t));
+        }
+        Assert.Equal(6 - 1 + manyTags.Length, tags.Count);
+    }
+
+    // The HOCON provider-name may differ from the provider DataOptions selects: the experimental
+    // settings must follow the provider actually used, in both directions.
+    [Theory]
+    [InlineData(TagTableQueryableInsertMode.Parameterized, "custom-provider")]
+    [InlineData(TagTableQueryableInsertMode.Inline, "custom-provider")]
+    [InlineData(TagTableQueryableInsertMode.Parameterized, "PostgreSQL.15")]
+    [InlineData(TagTableQueryableInsertMode.Inline, "PostgreSQL.15")]
+    [InlineData(TagTableQueryableInsertMode.Parameterized, "SqlServer.2022")]
+    [InlineData(TagTableQueryableInsertMode.Inline, "SqlServer.2022")]
+    public async Task Experimental_tag_insert_settings_follow_the_provider_resolved_from_data_options(
+        TagTableQueryableInsertMode mode, string configuredProvider)
+    {
+        await using var fixture = await Fixture.Create(
+            this, mode, writerUuid: true, configuredProvider: configuredProvider,
+            singleStatement: true, tagsAsJson: true);
+
+        Assert.Null(await fixture.WriteAtomic("pid", 1, 12).WaitAsync(Deadline));
+
+        if (SupportsSingleStatementTagInsert)
+        {
+            Assert.Single(fixture.Counter.CombinedParameters);
+            Assert.Empty(fixture.Counter.TagParameters);
+        }
+        else
+        {
+            Assert.Empty(fixture.Counter.CombinedParameters);
+            Assert.Equal(1, fixture.Counter.JournalInserts);
+            Assert.NotEmpty(fixture.Counter.TagParameters);
+            // One JSON parameter on SQL Server; a row of parameters per tag elsewhere.
+            Assert.All(fixture.Counter.TagParameters, p => Assert.Equal(SupportsTagsAsJson, p == 1));
+        }
+
+        await AssertRowsAndTagsCorrelate(fixture, 12);
+    }
+
+    [Theory]
     [InlineData(TagTableQueryableInsertMode.Parameterized, false)]
     [InlineData(TagTableQueryableInsertMode.Inline, false)]
     [InlineData(TagTableQueryableInsertMode.Parameterized, true)]
@@ -365,11 +435,20 @@ public abstract class TagTableFastInsertSpecBase : Akka.TestKit.Xunit.TestKit
         var tags = new[] { "it's", "\"quoted\"", "back\\slash", "tab\tand\nnewline", "<&>+", "\u00e9\u4e2d", "\ud83d\ude80", new string('x', 64) };
         await using var fixture = await Fixture.Create(this, TagTableQueryableInsertMode.Inline, writerUuid: true, tagsAsJson: true);
 
-        Assert.Null(await fixture.WriteAtomic("p'id\"\u00e9", 1, 1, _ => tags).WaitAsync(Deadline));
+        // Several events: a write with a single tagged event takes the row-insert path, not the JSON one.
+        Assert.Null(await fixture.WriteAtomic("p'id\"\u00e9", 1, 3, _ => tags).WaitAsync(Deadline));
 
+        Assert.Equal(new[] { 1 }, fixture.Counter.TagParameters);
         await using var connection = fixture.Factory.GetConnection();
+        var rows = await connection.GetTable<JournalRow>().ToListAsync();
         var stored = await connection.GetTable<JournalTagRow>().ToListAsync();
-        Assert.Equal(tags.OrderBy(t => t, StringComparer.Ordinal), stored.Select(t => t.TagValue).OrderBy(t => t, StringComparer.Ordinal));
+        Assert.Equal(3, rows.Count);
+        foreach (var row in rows)
+        {
+            var rowTags = stored.Where(t => t.OrderingId == row.Ordering).ToList();
+            Assert.Equal(tags.OrderBy(t => t, StringComparer.Ordinal), rowTags.Select(t => t.TagValue).OrderBy(t => t, StringComparer.Ordinal));
+            Assert.All(rowTags, t => Assert.Equal(row.SequenceNumber, t.SequenceNumber));
+        }
         Assert.All(stored, t => Assert.Equal("p'id\"\u00e9", t.PersistenceId));
     }
 
@@ -450,6 +529,7 @@ public abstract class TagTableFastInsertSpecBase : Akka.TestKit.Xunit.TestKit
         private readonly string _databaseId = Guid.NewGuid().ToString("N");
         private readonly CancellationTokenSource _shutdown = new();
         private readonly ActorMaterializer _materializer;
+        private readonly JournalConfig _initConfig;
 
         private Fixture(
             TagTableFastInsertSpecBase spec,
@@ -487,6 +567,9 @@ public abstract class TagTableFastInsertSpecBase : Akka.TestKit.Xunit.TestKit
                 default.tag.table-name = "{{tagTable}}"
                 """).WithFallback(SqlPersistence.DefaultJournalConfiguration);
             var journalConfig = new JournalConfig(config);
+            // Tables are created with the real provider name: the DDL follows the HOCON provider-name.
+            _initConfig = new JournalConfig(
+                ConfigurationFactory.ParseString($"provider-name = \"{spec.ProviderName}\"").WithFallback(config));
             var options = new DataOptions()
                 .UseConnectionString(spec.ProviderName, journalConfig.ConnectionString)
                 .UseInterceptor(Counter);
@@ -511,9 +594,24 @@ public abstract class TagTableFastInsertSpecBase : Akka.TestKit.Xunit.TestKit
             var fixture = new Fixture(
                 spec, mode, writerUuid, maxParameters, preferParametersOnMultiRowInsert, tagBatchSize, configuredProvider,
                 singleStatement, unnest, tagsAsJson);
-            await fixture.Dao.InitializeTables(CancellationToken.None);
+            await fixture.InitializeTables();
             fixture.Counter.Reset();
             return fixture;
+        }
+
+        private async Task InitializeTables()
+        {
+            var factory = new AkkaPersistenceDataConnectionFactory(_initConfig);
+            var dao = new ByteArrayJournalDao(_spec.Sys.Scheduler.Advanced, _materializer, factory, _initConfig,
+                _spec.Sys.Serialization, Logging.GetLogger(_spec.Sys, nameof(Fixture)), "fast-insert-test-init", _shutdown.Token);
+            try
+            {
+                await dao.InitializeTables(CancellationToken.None);
+            }
+            finally
+            {
+                dao.CompleteWriteQueue();
+            }
         }
 
         public AkkaPersistenceDataConnectionFactory Factory { get; }
