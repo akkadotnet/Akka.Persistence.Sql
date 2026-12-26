@@ -138,6 +138,9 @@ namespace Akka.Persistence.Sql.Journal.Dao
             }
         }
 
+        internal Try<(IPersistentRepresentation, string[], long)> DeserializeRow(JournalRow row)
+            => Deserialize(row);
+
         protected override Try<(IPersistentRepresentation, string[], long)> Deserialize(JournalRow t)
         {
             try
