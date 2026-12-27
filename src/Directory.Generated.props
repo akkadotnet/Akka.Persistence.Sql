@@ -3,7 +3,7 @@
     <VersionPrefix>1.6.0-rc.1</VersionPrefix>
     <PackageReleaseNotes>Updates Akka.NET and Akka.Hosting from 1.6.0-beta10 to 1.6.0-rc.1.
 
-* Akka.NET now requires an explicit serializer binding for persisted event and snapshot types by default. Register bindings for your payload types, or retain the Newtonsoft.Json fallback with `WithStrictSerialization(false)` in Akka.Hosting or `akka.actor.serialization-settings.allow-unregistered-types = true` in HOCON. Previously readable data remains readable with the new default. See the [Akka.NET 1.6.0-rc.1 release notes](https://github.com/akkadotnet/akka.net/releases/tag/1.6.0-rc.1).
+* Akka.NET now requires an explicit serializer binding for persisted event and snapshot types by default. Register bindings for your payload types, or retain the Newtonsoft.Json fallback with `WithStrictSerialization(false)` in Akka.Hosting or `akka.actor.serialization-settings.allow-unregistered-types = true` in HOCON. Rows with a stored serializer ID still use that serializer for reads. For legacy journal and snapshot rows without a serializer ID, bind the payload type to the serializer that wrote the row, or enable the fallback if it was written with Newtonsoft.Json. See the [Akka.NET 1.6.0-rc.1 release notes](https://github.com/akkadotnet/akka.net/releases/tag/1.6.0-rc.1).
 
 **Upgrading from 1.5**
 
