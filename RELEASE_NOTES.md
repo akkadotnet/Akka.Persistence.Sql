@@ -1,8 +1,16 @@
 #### 1.6.0-rc.1 December 27th 2026 ####
 
-Built against Akka.NET and Akka.Hosting 1.6.0-rc.1.
+Updates Akka.NET and Akka.Hosting from 1.6.0-beta10 to 1.6.0-rc.1.
 
-* Akka.NET now requires an explicit serializer binding for persisted event and snapshot types by default. Register bindings for your payload types or use `WithStrictSerialization(false)` in Akka.Hosting to retain the Newtonsoft.Json fallback. Existing stored data remains readable. See the [Akka.NET 1.6.0-rc.1 release notes](https://github.com/akkadotnet/akka.net/releases/tag/1.6.0-rc.1).
+* Akka.NET now requires an explicit serializer binding for persisted event and snapshot types by default. Register bindings for your payload types, or retain the Newtonsoft.Json fallback with `WithStrictSerialization(false)` in Akka.Hosting or `akka.actor.serialization-settings.allow-unregistered-types = true` in HOCON. Previously readable data remains readable with the new default. See the [Akka.NET 1.6.0-rc.1 release notes](https://github.com/akkadotnet/akka.net/releases/tag/1.6.0-rc.1).
+
+**Upgrading from 1.5**
+
+* `Akka.Persistence.Sql` and `Akka.Persistence.Sql.Hosting` target .NET 10. Move your application and Akka.NET dependencies to the 1.6 line. See the [Akka.NET 1.6 upgrade guide](https://github.com/akkadotnet/akka.net/blob/1.6.0-rc.1/GETTING_STARTED_V1.6.md).
+* Register event adapters through the `journalBuilder` callback of `WithSqlPersistence(...)` in place of `JournalOptions.Adapters`. See the [SQL 1.6.0-beta2 release notes](https://github.com/akkadotnet/Akka.Persistence.Sql/releases/tag/1.6.0-beta2).
+* SQL 1.5.73 already includes LinqToDB 6 and opt-in tag-table insert batching. If you're moving from an older 1.5 release with custom LinqToDB 5 providers or interceptors, see the [LinqToDB 6 migration and SQL plugin changes](https://github.com/akkadotnet/Akka.Persistence.Sql/releases/tag/1.6.0-beta4).
+
+For earlier 1.6 previews, see also the [1.6.0-beta3 fix for source-generated serializer manifests](https://github.com/akkadotnet/Akka.Persistence.Sql/releases/tag/1.6.0-beta3).
 
 #### 1.6.0-beta10 December 17th 2026 ####
 
