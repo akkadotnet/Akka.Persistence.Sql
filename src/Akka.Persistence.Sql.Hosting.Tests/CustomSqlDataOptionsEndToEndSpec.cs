@@ -45,6 +45,8 @@ namespace Akka.Persistence.Sql.Hosting.Tests
         protected override void ConfigureAkka(AkkaConfigurationBuilder builder, IServiceProvider provider)
         {
             builder
+                .AddHocon($"""akka.actor.serialization-bindings."{typeof(List<int>).AssemblyQualifiedName}" = json""",
+                    HoconAddMode.Prepend)
                 .WithSqlPersistence(_dataOptions)
                 .WithSqlPersistence(
                     journal =>

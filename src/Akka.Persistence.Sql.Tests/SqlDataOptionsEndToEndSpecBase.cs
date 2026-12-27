@@ -35,7 +35,8 @@ namespace Akka.Persistence.Sql.Tests
         where TContainer: class, ITestContainer
     {
         private static Configuration.Config Config() =>  ConfigurationFactory.ParseString(
-"""
+$$"""
+akka.actor.serialization-bindings."{{typeof(List<int>).AssemblyQualifiedName}}" = json
 akka.persistence {
     journal {
         plugin = "akka.persistence.journal.sql"

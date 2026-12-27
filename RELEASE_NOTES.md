@@ -1,3 +1,9 @@
+#### 1.6.0-rc.1 December 27th 2026 ####
+
+Built against Akka.NET and Akka.Hosting 1.6.0-rc.1.
+
+* Akka.NET now requires an explicit serializer binding for persisted event and snapshot types by default. Register bindings for your payload types or use `WithStrictSerialization(false)` in Akka.Hosting to retain the Newtonsoft.Json fallback. Existing stored data remains readable. See the [Akka.NET 1.6.0-rc.1 release notes](https://github.com/akkadotnet/akka.net/releases/tag/1.6.0-rc.1).
+
 #### 1.6.0-beta10 December 17th 2026 ####
 
 Built against Akka.NET 1.6.0-beta10 and Akka.Hosting 1.6.0-beta10.
