@@ -56,6 +56,7 @@ akka.persistence {
         }
     }
 }
+akka.actor.serialization-bindings."{{typeof(List<int>).AssemblyQualifiedName}}" = json
 akka.test.single-expect-default = 10s
 """;
 

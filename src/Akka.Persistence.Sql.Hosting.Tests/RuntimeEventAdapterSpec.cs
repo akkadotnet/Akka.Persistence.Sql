@@ -44,6 +44,9 @@ public class RuntimeEventAdapterSpec : Akka.Hosting.TestKit.TestKit, IClassFixtu
 
     protected override void ConfigureAkka(AkkaConfigurationBuilder builder, IServiceProvider provider)
     {
+        builder.AddHocon($"""akka.actor.serialization-bindings."{typeof(TestEvent).AssemblyQualifiedName}" = json""",
+            HoconAddMode.Prepend);
+
         // Mimic the user's scenario from issue #552:
         // 1. First call: Set up global persistence with event adapters (for tagging) using NEW callback API
         builder.WithSqlPersistence(

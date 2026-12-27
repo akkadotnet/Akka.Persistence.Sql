@@ -276,6 +276,7 @@ namespace Akka.Persistence.Sql.Tests
 $@"
 akka {{
     loglevel = INFO
+    actor.serialization-bindings.""{typeof(List<string>).AssemblyQualifiedName}"" = json
     persistence {{
         journal {{
             plugin = ""akka.persistence.journal.sql""
