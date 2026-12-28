@@ -10,11 +10,13 @@ using System.Text;
 using Akka.Hosting;
 using Akka.Persistence.Hosting;
 using Akka.Persistence.Sql.Config;
+using Akka.Persistence.Sql.Journal;
+using Akka.Persistence.Sql.Query;
 using LinqToDB;
 
 namespace Akka.Persistence.Sql.Hosting
 {
-    public sealed class SqlJournalOptions : JournalOptions
+    public sealed class SqlJournalOptions : JournalOptions<SqlWriteJournal, SqlReadJournalProvider>
     {
         private static readonly Configuration.Config Default = SqlPersistence.DefaultJournalConfiguration;
         private static readonly Configuration.Config DefaultQuery = SqlPersistence.DefaultQueryConfiguration;

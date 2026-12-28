@@ -9,6 +9,7 @@ using Akka.Hosting;
 using Akka.Persistence.Query;
 using Akka.Persistence.Sql.Query;
 using Akka.Persistence.Sql.Tests.Common.Containers;
+using Akka.Serialization;
 using Akka.Streams;
 using Akka.Streams.TestKit;
 using FluentAssertions;
@@ -69,8 +70,7 @@ namespace Akka.Persistence.Sql.Hosting.Tests
 
         protected override void ConfigureAkka(AkkaConfigurationBuilder builder, IServiceProvider provider)
         {
-            builder.AddHocon($"""akka.actor.serialization-bindings."{typeof(List<int>).AssemblyQualifiedName}" = json""",
-                HoconAddMode.Prepend);
+            builder.WithCustomSerializer("test-json", new[] { typeof(List<int>) }, system => new NewtonSoftJsonSerializer(system));
             ConfigureSqlPersistence(builder);
             
             builder
