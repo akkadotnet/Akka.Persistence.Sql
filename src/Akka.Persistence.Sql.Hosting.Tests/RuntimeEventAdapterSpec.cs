@@ -10,6 +10,7 @@ using Akka.Persistence.Query;
 using Akka.Persistence.Sql.Hosting;
 using Akka.Persistence.Sql.Query;
 using Akka.Persistence.Sql.Tests.Common.Containers;
+using Akka.Serialization;
 using Akka.Streams;
 using Akka.Streams.Dsl;
 using FluentAssertions;
@@ -44,8 +45,7 @@ public class RuntimeEventAdapterSpec : Akka.Hosting.TestKit.TestKit, IClassFixtu
 
     protected override void ConfigureAkka(AkkaConfigurationBuilder builder, IServiceProvider provider)
     {
-        builder.AddHocon($"""akka.actor.serialization-bindings."{typeof(TestEvent).AssemblyQualifiedName}" = json""",
-            HoconAddMode.Prepend);
+        builder.WithCustomSerializer("test-json", new[] { typeof(TestEvent) }, system => new NewtonSoftJsonSerializer(system));
 
         // Mimic the user's scenario from issue #552:
         // 1. First call: Set up global persistence with event adapters (for tagging) using NEW callback API
