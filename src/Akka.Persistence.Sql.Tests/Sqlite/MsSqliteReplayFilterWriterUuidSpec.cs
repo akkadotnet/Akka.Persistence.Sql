@@ -18,11 +18,10 @@ using Xunit;
 namespace Akka.Persistence.Sql.Tests.Sqlite
 {
     /// <summary>
-    ///     The journal writes one writer UUID per journal actor (so per node) on every row,
-    ///     while Akka's ReplayFilter treats the writer UUID as one persistent actor incarnation.
-    ///     When a persistence id moves node A -> node B -> back to node A (A still running),
-    ///     A's later events look like an "old writer" and are discarded on every replay
-    ///     under the default replay-filter mode (repair-by-discard-old).
+    ///     Akka's ReplayFilter treats the writer UUID as one persistent actor incarnation. The journal
+    ///     used to write its own UUID on every row, so when a persistence id moved node A -> node B ->
+    ///     back to node A (A still running), A's later events looked like an "old writer" and were
+    ///     discarded on every replay under the default replay-filter mode (repair-by-discard-old).
     ///     Two journal plugin ids on one database stand in for two nodes.
     /// </summary>
     [Collection(nameof(MsSqlitePersistenceSpec))]
