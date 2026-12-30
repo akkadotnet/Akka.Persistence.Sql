@@ -5,7 +5,7 @@
 // -----------------------------------------------------------------------
 
 using Akka.Persistence.Sql.Extensions;
-using FluentAssertions;
+using Xunit;
 
 namespace Akka.Persistence.Sql.Hosting.Tests;
 
@@ -13,47 +13,47 @@ public static class ConfigExtensions
 {
     public static void AssertType(this Configuration.Config actual, Configuration.Config expected, string key, Type? value = null)
     {
-        expected.HasPath(key).Should().BeTrue();
-        actual.HasPath(key).Should().BeTrue();
+        Assert.True(expected.HasPath(key));
+        Assert.True(actual.HasPath(key));
         if (value is not null)
-            Type.GetType(actual.GetString(key)).Should().Be(value);
+            Assert.Equal(value, Type.GetType(actual.GetString(key)));
         else
-            actual.GetString(key).Should().Be(expected.GetString(key));
+            Assert.Equal(expected.GetString(key), actual.GetString(key));
     }
     
     public static void AssertString(this Configuration.Config actual, Configuration.Config expected, string key, string? value = null)
     {
-        expected.HasPath(key).Should().BeTrue();
-        actual.HasPath(key).Should().BeTrue();
-        actual.GetString(key).Should().Be(value ?? expected.GetString(key));
+        Assert.True(expected.HasPath(key));
+        Assert.True(actual.HasPath(key));
+        Assert.Equal(value ?? expected.GetString(key), actual.GetString(key));
     }
 
     public static void AssertInt(this Configuration.Config actual, Configuration.Config expected, string key, int? value = null)
     {
-        expected.HasPath(key).Should().BeTrue();
-        actual.HasPath(key).Should().BeTrue();
-        actual.GetInt(key).Should().Be(value ?? expected.GetInt(key));
+        Assert.True(expected.HasPath(key));
+        Assert.True(actual.HasPath(key));
+        Assert.Equal(value ?? expected.GetInt(key), actual.GetInt(key));
     }
 
     public static void AssertBool(this Configuration.Config actual, Configuration.Config expected, string key, bool? value = null)
     {
-        expected.HasPath(key).Should().BeTrue();
-        actual.HasPath(key).Should().BeTrue();
-        actual.GetBoolean(key).Should().Be(value ?? expected.GetBoolean(key));
+        Assert.True(expected.HasPath(key));
+        Assert.True(actual.HasPath(key));
+        Assert.Equal(value ?? expected.GetBoolean(key), actual.GetBoolean(key));
     }
 
     public static void AssertTimeSpan(this Configuration.Config actual, Configuration.Config expected, string key, TimeSpan? value = null)
     {
-        expected.HasPath(key).Should().BeTrue();
-        actual.HasPath(key).Should().BeTrue();
-        actual.GetTimeSpan(key).Should().Be(value ?? expected.GetTimeSpan(key));
+        Assert.True(expected.HasPath(key));
+        Assert.True(actual.HasPath(key));
+        Assert.Equal(value ?? expected.GetTimeSpan(key), actual.GetTimeSpan(key));
     }
     
     public static void AssertIsolationLevel(this Configuration.Config actual, Configuration.Config expected, string key)
     {
-        expected.HasPath(key).Should().BeTrue();
-        actual.HasPath(key).Should().BeTrue();
-        actual.GetIsolationLevel(key).Should().Be(expected.GetIsolationLevel(key));
+        Assert.True(expected.HasPath(key));
+        Assert.True(actual.HasPath(key));
+        Assert.Equal(expected.GetIsolationLevel(key), actual.GetIsolationLevel(key));
     }
     
     public static void AssertMappingEquals(this Configuration.Config actual, Configuration.Config expected, string key)
@@ -64,9 +64,9 @@ public static class ConfigExtensions
         actualMapConfig.AssertString(expectedMapConfig, "schema-name");
 
         var actualJournalConfig = actualMapConfig.GetConfig("journal");
-        actualJournalConfig.Should().NotBeNull();
+        Assert.NotNull(actualJournalConfig);
         var expectedJournalConfig = expectedMapConfig.GetConfig("journal");
-        expectedJournalConfig.Should().NotBeNull();
+        Assert.NotNull(expectedJournalConfig);
         
         actualJournalConfig.AssertBool(expectedJournalConfig, "use-writer-uuid-column");
         actualJournalConfig.AssertString(expectedJournalConfig, "table-name");
@@ -82,18 +82,18 @@ public static class ConfigExtensions
         actualJournalConfig.AssertString(expectedJournalConfig, "columns.writer-uuid");
      
         var actualMetaConfig = actualMapConfig.GetConfig("metadata");
-        actualMetaConfig.Should().NotBeNull();
+        Assert.NotNull(actualMetaConfig);
         var expectedMetaConfig = expectedMapConfig.GetConfig("metadata");
-        expectedMetaConfig.Should().NotBeNull();
+        Assert.NotNull(expectedMetaConfig);
 
         actualMetaConfig.AssertString(expectedMetaConfig, "table-name");
         actualMetaConfig.AssertString(expectedMetaConfig, "columns.persistence-id");
         actualMetaConfig.AssertString(expectedMetaConfig, "columns.sequence-number");
         
         var actualTagConfig = actualMapConfig.GetConfig("tag");
-        actualTagConfig.Should().NotBeNull();
+        Assert.NotNull(actualTagConfig);
         var expectedTagConfig = expectedMapConfig.GetConfig("tag");
-        expectedTagConfig.Should().NotBeNull();
+        Assert.NotNull(expectedTagConfig);
 
         actualTagConfig.AssertString(expectedTagConfig, "table-name");
         actualTagConfig.AssertString(expectedTagConfig, "columns.ordering-id");

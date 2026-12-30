@@ -13,8 +13,6 @@ using Akka.Actor;
 using Akka.Configuration;
 using Akka.Persistence.Sql.Journal;
 using Akka.Persistence.Sql.Tests.Common.Containers;
-using FluentAssertions;
-using FluentAssertions.Extensions;
 using Microsoft.Data.Sqlite;
 using Xunit;
 
@@ -42,7 +40,7 @@ namespace Akka.Persistence.Sql.Tests.Sqlite
 
         private static Configuration.Config CreateConfig(MsSqliteContainer fixture)
         {
-            if (!fixture.InitializeDbAsync().Wait(10.Seconds()))
+            if (!fixture.InitializeDbAsync().Wait(TimeSpan.FromSeconds(10)))
                 throw new Exception("Failed to clean up database in 10 seconds");
 
             var journalSettings = $$"""
@@ -101,7 +99,7 @@ namespace Akka.Persistence.Sql.Tests.Sqlite
             command.Parameters.AddWithValue("$nodeA", Guid.NewGuid().ToString("N"));
             command.Parameters.AddWithValue("$nodeB", Guid.NewGuid().ToString("N"));
             command.Parameters.AddWithValue("$pid", persistenceId);
-            (await command.ExecuteNonQueryAsync()).Should().Be(4);
+            Assert.Equal(4, await command.ExecuteNonQueryAsync());
 
             await EventFilter.Warning(start: "Invalid replayed event [sequenceNr=4,")
                 .ExpectAsync(expectedWarnings, () => AssertAllEventsReplayed(persistenceId, $"{NodeA}-{mode}"));
@@ -110,21 +108,21 @@ namespace Akka.Persistence.Sql.Tests.Sqlite
         private async Task AssertAllEventsReplayed(string persistenceId, string journalPluginId)
         {
             var reader = Sys.ActorOf(Props.Create(() => new EventsActor(persistenceId, journalPluginId)));
-            var replayed = await reader.Ask<string[]>(EventsActor.GetEvents, 5.Seconds());
+            var replayed = await reader.Ask<string[]>(EventsActor.GetEvents, TimeSpan.FromSeconds(5));
 
-            replayed.Should().Equal("a-1", "a-2", "b-3", "a-4");
+            Assert.Equal(new[] { "a-1", "a-2", "b-3", "a-4" }, replayed);
         }
 
         private async Task PersistThenStop(string persistenceId, string journalPluginId, params string[] events)
         {
             var actor = Sys.ActorOf(Props.Create(() => new EventsActor(persistenceId, journalPluginId)));
             foreach (var e in events)
-                (await actor.Ask<string>(e, 5.Seconds())).Should().Be(e);
+                Assert.Equal(e, await actor.Ask<string>(e, TimeSpan.FromSeconds(5)));
 
             var probe = CreateTestProbe();
             probe.Watch(actor);
             Sys.Stop(actor);
-            await probe.ExpectTerminatedAsync(actor, 5.Seconds());
+            await probe.ExpectTerminatedAsync(actor, TimeSpan.FromSeconds(5));
         }
 
         private sealed class EventsActor : ReceivePersistentActor

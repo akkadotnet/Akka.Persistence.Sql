@@ -4,6 +4,7 @@
 //  </copyright>
 // -----------------------------------------------------------------------
 
+using System;
 using Akka.Actor;
 using Akka.Hosting;
 using Akka.Persistence.Query;
@@ -12,7 +13,6 @@ using Akka.Persistence.Sql.Tests.Common.Containers;
 using Akka.Serialization;
 using Akka.Streams;
 using Akka.Streams.TestKit;
-using FluentAssertions;
 using LanguageExt.UnitsOfMeasure;
 using LinqToDB;
 using Microsoft.Extensions.Logging;
@@ -87,7 +87,7 @@ namespace Akka.Persistence.Sql.Hosting.Tests
         [Fact]
         public async Task Should_Start_ActorSystem_wth_Sql_Persistence()
         {
-            var timeout = 3.Seconds();
+            var timeout = TimeSpan.FromSeconds(3);
 
             // arrange
             var myPersistentActor = ActorRegistry.Get<MyPersistenceActor>();
@@ -101,19 +101,19 @@ namespace Akka.Persistence.Sql.Hosting.Tests
             var snapshot = await myPersistentActor.Ask<int[]>(GetAll, timeout);
 
             // assert
-            snapshot.Should().BeEquivalentTo(new[] { 1, 2 });
+            Assert.Equivalent(new[] { 1, 2 }, snapshot, strict: true);
 
             // kill + recreate actor with same PersistentId
             await myPersistentActor.GracefulStop(timeout);
             var myPersistentActor2 = Sys.ActorOf(Props.Create(() => new MyPersistenceActor(PId)));
 
             var snapshot2 = await myPersistentActor2.Ask<int[]>(GetAll, timeout);
-            snapshot2.Should().BeEquivalentTo(new[] { 1, 2 });
+            Assert.Equivalent(new[] { 1, 2 }, snapshot2, strict: true);
 
             // validate configs
             var config = Sys.Settings.Config;
-            config.GetString("akka.persistence.journal.plugin").Should().Be("akka.persistence.journal.sql");
-            config.GetString("akka.persistence.snapshot-store.plugin").Should().Be("akka.persistence.snapshot-store.sql");
+            Assert.Equal("akka.persistence.journal.sql", config.GetString("akka.persistence.journal.plugin"));
+            Assert.Equal("akka.persistence.snapshot-store.sql", config.GetString("akka.persistence.snapshot-store.plugin"));
 
             // validate that query is working
             var readJournal = Sys.ReadJournalFor<SqlReadJournal>("akka.persistence.query.journal.sql");

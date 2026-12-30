@@ -4,7 +4,6 @@ using Akka.Configuration;
 using Akka.Persistence.Sql.Config;
 using Akka.Persistence.Sql.Db;
 using Akka.Persistence.Sql.Journal.Types;
-using FluentAssertions;
 using LinqToDB;
 using LinqToDB.Data;
 using LinqToDB.Data.RetryPolicy;
@@ -37,9 +36,11 @@ public class SqliteCloneConnectionSpec
         using var clone = source.Clone();
         var clonedDataConnection = (DataConnection)clone.GetTable<JournalRow>().DataContext;
 
-        clonedDataConnection.TryGetDbConnection().Should().NotBeNull().And.NotBeSameAs(connection);
-        clonedDataConnection.TryGetDbConnection()!.ConnectionString.Should().Be(connection.ConnectionString);
-        dataConnection.TryGetDbConnection().Should().BeSameAs(connection);
+        var clonedConnection = clonedDataConnection.TryGetDbConnection();
+        Assert.NotNull(clonedConnection);
+        Assert.NotSame(connection, clonedConnection);
+        Assert.Equal(connection.ConnectionString, clonedConnection.ConnectionString);
+        Assert.Same(connection, dataConnection.TryGetDbConnection());
     }
 
     [Fact]
@@ -52,9 +53,9 @@ public class SqliteCloneConnectionSpec
         using var clone = source.Clone();
         var clonedDataConnection = (DataConnection)clone.GetTable<JournalRow>().DataContext;
 
-        clonedDataConnection.CommandTimeout.Should().Be(7);
-        clonedDataConnection.InlineParameters.Should().BeTrue();
-        clonedDataConnection.QueryHints.Should().Equal("clone-query-hint");
+        Assert.Equal(7, clonedDataConnection.CommandTimeout);
+        Assert.True(clonedDataConnection.InlineParameters);
+        Assert.Equal(new[] { "clone-query-hint" }, clonedDataConnection.QueryHints);
     }
 
     [Fact]
@@ -71,11 +72,11 @@ public class SqliteCloneConnectionSpec
         using var clone = source.Clone();
         var clonedDataConnection = (DataConnection)clone.GetTable<JournalRow>().DataContext;
 
-        clonedDataConnection.Transaction.Should().BeNull();
+        Assert.Null(clonedDataConnection.Transaction);
         using var independentTransaction = clonedDataConnection.BeginTransaction();
-        clonedDataConnection.TryGetDbConnection().Should().NotBeSameAs(connection);
-        dataConnection.Transaction.Should().BeSameAs(transaction);
-        connection.State.Should().Be(System.Data.ConnectionState.Open);
+        Assert.NotSame(connection, clonedDataConnection.TryGetDbConnection());
+        Assert.Same(transaction, dataConnection.Transaction);
+        Assert.Equal(System.Data.ConnectionState.Open, connection.State);
     }
 
     [Fact]
@@ -93,9 +94,9 @@ public class SqliteCloneConnectionSpec
         using var source = new AkkaDataConnection(ProviderName.SQLiteMS, new DataConnection(options));
         var initialCalls = calls;
         using var clone = source.Clone();
-        calls.Should().Be(initialCalls + 1);
+        Assert.Equal(initialCalls + 1, calls);
         using var secondClone = clone.Clone();
-        calls.Should().Be(initialCalls + 1);
+        Assert.Equal(initialCalls + 1, calls);
     }
 
     [Fact]
@@ -115,8 +116,8 @@ public class SqliteCloneConnectionSpec
         var initialCalls = calls;
         using var clone = source.Clone();
 
-        calls.Should().Be(initialCalls);
-        clone.DataProvider.Should().BeSameAs(source.DataProvider);
+        Assert.Equal(initialCalls, calls);
+        Assert.Same(source.DataProvider, clone.DataProvider);
     }
 
     [Fact]
@@ -134,10 +135,10 @@ public class SqliteCloneConnectionSpec
         using var source = new AkkaDataConnection(ProviderName.SQLiteMS, new DataConnection(options));
         using var clone = source.Clone();
 
-        calls.Should().Be(1);
+        Assert.Equal(1, calls);
         var clonePolicy = clone.DetachRetryPolicy();
-        clonePolicy.Should().NotBeNull();
-        clonePolicy.Should().BeSameAs(source.DetachRetryPolicy());
+        Assert.NotNull(clonePolicy);
+        Assert.Same(source.DetachRetryPolicy(), clonePolicy);
     }
 
     [Fact]
@@ -148,7 +149,7 @@ public class SqliteCloneConnectionSpec
         using var source = new AkkaDataConnection(ProviderName.SQLiteMS, new DataConnection(options));
         using var clone = source.Clone();
 
-        clone.DetachRetryPolicy().Should().BeNull();
+        Assert.Null(clone.DetachRetryPolicy());
     }
 
     [Theory]
@@ -175,9 +176,9 @@ public class SqliteCloneConnectionSpec
         for (var i = 0; i < 3; i++)
         {
             using var connection = factory.GetConnection();
-            connection.DetachRetryPolicy().Should().NotBeNull();
+            Assert.NotNull(connection.DetachRetryPolicy());
         }
 
-        calls.Should().Be(expectedFactoryCalls);
+        Assert.Equal(expectedFactoryCalls, calls);
     }
 }

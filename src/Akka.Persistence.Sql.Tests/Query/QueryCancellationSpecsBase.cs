@@ -22,10 +22,7 @@ using Akka.Persistence.TCK;
 using Akka.Streams;
 using Akka.Streams.Dsl;
 using Akka.Util;
-using FluentAssertions;
-using FluentAssertions.Extensions;
 using Xunit;
-using static FluentAssertions.FluentActions;
 
 namespace Akka.Persistence.Sql.Tests.Query;
 
@@ -83,7 +80,7 @@ public abstract class QueryCancellationSpecsBase<T> : PluginSpec where T : ITest
 
     private static Configuration.Config Config(TagMode tagMode, T fixture)
     {
-        if (!fixture.InitializeDbAsync().Wait(10.Seconds()))
+        if (!fixture.InitializeDbAsync().Wait(TimeSpan.FromSeconds(10)))
             throw new Exception("Failed to clean up database in 10 seconds");
 
         var connectionString = $"{fixture.ConnectionString};Command Timeout={CommandTimeoutSeconds}";
@@ -151,40 +148,40 @@ public abstract class QueryCancellationSpecsBase<T> : PluginSpec where T : ITest
                 .ToMaterialized(Sink.Seq<object>(), Keep.Both)
                 .Run(_materializer);
 
-            var blocked = await AwaitBlockedAsync(monitor, holder, s => s.Count > 0, 10.Seconds());
-            blocked.Should().NotBeEmpty("the query should be blocked by the journal table lock");
+            var blocked = await AwaitBlockedAsync(monitor, holder, s => s.Count > 0, TimeSpan.FromSeconds(10));
+            Assert.NotEmpty(blocked);
 
             var stopwatch = Stopwatch.StartNew();
             if (abort)
             {
                 killSwitch.Abort(new OperationCanceledException("aborted by test"));
-                await Awaiting(() => completion.WaitAsync(3.Seconds())).Should().ThrowAsync<OperationCanceledException>();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => completion.WaitAsync(TimeSpan.FromSeconds(3)));
             }
             else
             {
                 killSwitch.Shutdown();
-                (await completion.WaitAsync(3.Seconds())).Should().BeEmpty();
+                Assert.Empty(await completion.WaitAsync(TimeSpan.FromSeconds(3)));
             }
 
-            var stillBlocked = await AwaitBlockedAsync(monitor, holder, s => !s.Intersect(blocked).Any(), 10.Seconds());
+            var stillBlocked = await AwaitBlockedAsync(monitor, holder, s => !s.Intersect(blocked).Any(), TimeSpan.FromSeconds(10));
             var released = !stillBlocked.Intersect(blocked).Any();
             Output?.WriteLine(
                 $"{query} ({(abort ? "Abort" : "Shutdown")}): blocked [{string.Join(", ", blocked)}], {(released ? "released" : "still blocked")} after {stopwatch.ElapsedMilliseconds} ms");
-            released.Should().BeTrue(
-                $"the stopped query's command should be cancelled well before the {CommandTimeoutSeconds}s command timeout");
+            Assert.True(released,
+                $"The stopped query's command should be cancelled well before the {CommandTimeoutSeconds}s command timeout");
         }
 
         await lockTransaction.RollbackAsync();
 
-        var permitter = await Sys.ActorSelection($"/system/{SqlReadJournal.Identifier}-query-permitter").ResolveOne(3.Seconds());
+        var permitter = await Sys.ActorSelection($"/system/{SqlReadJournal.Identifier}-query-permitter").ResolveOne(TimeSpan.FromSeconds(3));
         await AwaitAssertAsync(
-            async () => (await permitter.Ask<int>(GetUsedPermits.Instance, 3.Seconds())).Should().Be(0),
-            3.Seconds());
+            async () => Assert.Equal(0, await permitter.Ask<int>(GetUsedPermits.Instance, TimeSpan.FromSeconds(3))),
+            TimeSpan.FromSeconds(3));
 
         var events = await ReadJournal.CurrentEventsByPersistenceId(PersistenceId, 0, long.MaxValue)
             .RunWith(Sink.Seq<EventEnvelope>(), _materializer)
-            .WaitAsync(10.Seconds());
-        events.Select(e => e.Event).Should().Equal("a green apple");
+            .WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(new[] { "a green apple" }, events.Select(e => e.Event));
     }
 
     private Source<object, NotUsed> CreateQuery(CancelledQuery query)
@@ -248,8 +245,8 @@ public abstract class QueryCancellationSpecsBase<T> : PluginSpec where T : ITest
             }
 
             sessions = current;
-            condition(sessions).Should().BeTrue("the expected database blocking state should be observed");
-        }, timeout, 50.Milliseconds());
+            Assert.True(condition(sessions), "The expected database blocking state should be observed");
+        }, timeout, TimeSpan.FromMilliseconds(50));
         return sessions;
     }
 }

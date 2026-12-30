@@ -10,7 +10,6 @@ using System.Threading.Tasks;
 using Akka.Hosting;
 using Akka.Persistence.Sql.Tests.Common.Containers;
 using Akka.Persistence.Sql.Tests.Common.Internal.Xunit;
-using FluentAssertions;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Xunit;
 
@@ -53,8 +52,8 @@ namespace Akka.Persistence.Sql.Hosting.Tests
             var result = await check.CheckHealthAsync(context, CancellationToken.None);
 
             // Assert
-            result.Status.Should().Be(HealthStatus.Healthy);
-            result.Description.Should().Contain("successful");
+            Assert.Equal(HealthStatus.Healthy, result.Status);
+            Assert.Contains("successful", result.Description);
         }
 
         [Fact]
@@ -72,8 +71,8 @@ namespace Akka.Persistence.Sql.Hosting.Tests
             var result = await check.CheckHealthAsync(context, CancellationToken.None);
 
             // Assert
-            result.Status.Should().Be(HealthStatus.Unhealthy);
-            result.Exception.Should().NotBeNull();
+            Assert.Equal(HealthStatus.Unhealthy, result.Status);
+            Assert.NotNull(result.Exception);
         }
 
         [Fact]
@@ -91,8 +90,8 @@ namespace Akka.Persistence.Sql.Hosting.Tests
             var result = await check.CheckHealthAsync(context, CancellationToken.None);
 
             // Assert
-            result.Status.Should().Be(HealthStatus.Healthy);
-            result.Description.Should().Contain("successful");
+            Assert.Equal(HealthStatus.Healthy, result.Status);
+            Assert.Contains("successful", result.Description);
         }
 
         [Fact]
@@ -110,8 +109,8 @@ namespace Akka.Persistence.Sql.Hosting.Tests
             var result = await check.CheckHealthAsync(context, CancellationToken.None);
 
             // Assert
-            result.Status.Should().Be(HealthStatus.Unhealthy);
-            result.Exception.Should().NotBeNull();
+            Assert.Equal(HealthStatus.Unhealthy, result.Status);
+            Assert.NotNull(result.Exception);
         }
     }
 }

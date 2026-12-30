@@ -10,7 +10,6 @@ using Akka.Configuration;
 using Akka.Persistence.Sql.Config;
 using Akka.Persistence.Sql.Extensions;
 using Akka.Persistence.Sql.Snapshot;
-using FluentAssertions;
 using Xunit;
 
 namespace Akka.Persistence.Sql.Tests.Settings
@@ -28,30 +27,30 @@ namespace Akka.Persistence.Sql.Tests.Settings
             var snapshot = _defaultConfig.GetConfig(
                 "akka.persistence.snapshot-store.sql");
 
-            snapshot.Should().NotBeNull();
+            Assert.NotNull(snapshot);
 
             var stringType = snapshot.GetString("class");
             var type = Type.GetType(stringType);
-            type.Should().Be(typeof(SqlSnapshotStore));
+            Assert.Equal(typeof(SqlSnapshotStore), type);
 
-            snapshot.GetString("plugin-dispatcher").Should().Be("akka.persistence.dispatchers.default-plugin-dispatcher");
-            snapshot.GetString("connection-string", "invalid").Should().BeNullOrEmpty();
-            snapshot.GetString("provider-name", "invalid").Should().BeNullOrEmpty();
-            snapshot.GetBoolean("use-clone-connection").Should().BeTrue();
-            snapshot.GetString("table-mapping", "invalid").Should().Be("default");
-            snapshot.GetString("serializer", "invalid").Should().BeNullOrEmpty();
-            snapshot.GetString("dao", "invalid").Should().Be("Akka.Persistence.Sql.Snapshot.ByteArraySnapshotDao, Akka.Persistence.Sql");
-            snapshot.GetBoolean("auto-initialize").Should().BeTrue();
-            snapshot.GetBoolean("warn-on-auto-init-fail").Should().BeTrue();
-            snapshot.GetIsolationLevel("read-isolation-level").Should().Be(IsolationLevel.Unspecified);
-            snapshot.GetIsolationLevel("write-isolation-level").Should().Be(IsolationLevel.Unspecified);
+            Assert.Equal("akka.persistence.dispatchers.default-plugin-dispatcher", snapshot.GetString("plugin-dispatcher"));
+            Assert.Empty(snapshot.GetString("connection-string", "invalid") ?? string.Empty);
+            Assert.Empty(snapshot.GetString("provider-name", "invalid") ?? string.Empty);
+            Assert.True(snapshot.GetBoolean("use-clone-connection"));
+            Assert.Equal("default", snapshot.GetString("table-mapping", "invalid"));
+            Assert.Empty(snapshot.GetString("serializer", "invalid") ?? string.Empty);
+            Assert.Equal("Akka.Persistence.Sql.Snapshot.ByteArraySnapshotDao, Akka.Persistence.Sql", snapshot.GetString("dao", "invalid"));
+            Assert.True(snapshot.GetBoolean("auto-initialize"));
+            Assert.True(snapshot.GetBoolean("warn-on-auto-init-fail"));
+            Assert.Equal(IsolationLevel.Unspecified, snapshot.GetIsolationLevel("read-isolation-level"));
+            Assert.Equal(IsolationLevel.Unspecified, snapshot.GetIsolationLevel("write-isolation-level"));
 
             var snapshotConfig = snapshot.GetConfig("default");
-            snapshotConfig.Should().NotBeNull();
-            snapshotConfig.GetString("schema-name", "invalid").Should().BeNullOrEmpty();
+            Assert.NotNull(snapshotConfig);
+            Assert.Empty(snapshotConfig.GetString("schema-name", "invalid") ?? string.Empty);
 
             var table = snapshotConfig.GetConfig("snapshot");
-            table.GetString("table-name", "invalid").Should().Be("snapshot");
+            Assert.Equal("snapshot", table.GetString("table-name", "invalid"));
         }
 
         [Fact(DisplayName = "Default snapshot config should contain default values")]
@@ -60,7 +59,7 @@ namespace Akka.Persistence.Sql.Tests.Settings
             var snapshotHocon = _defaultConfig.GetConfig(
                 "akka.persistence.snapshot-store.sql");
 
-            snapshotHocon.Should().NotBeNull();
+            Assert.NotNull(snapshotHocon);
 
             var snapshot = new SnapshotConfig(snapshotHocon);
 
@@ -68,17 +67,17 @@ namespace Akka.Persistence.Sql.Tests.Settings
             AssertDefaultSnapshotConfig(snapshot);
 
             var tableConfig = snapshot.TableConfig;
-            tableConfig.SchemaName.Should().BeNullOrEmpty();
-            tableConfig.SnapshotTable.Name.Should().Be("snapshot");
+            Assert.Empty(tableConfig.SchemaName ?? string.Empty);
+            Assert.Equal("snapshot", tableConfig.SnapshotTable.Name);
 
             // assert default snapshot column names
             var snapshotColumns = tableConfig.SnapshotTable.ColumnNames;
-            snapshotColumns.PersistenceId.Should().Be("persistence_id");
-            snapshotColumns.SequenceNumber.Should().Be("sequence_number");
-            snapshotColumns.Created.Should().Be("created");
-            snapshotColumns.Snapshot.Should().Be("snapshot");
-            snapshotColumns.Manifest.Should().Be("manifest");
-            snapshotColumns.SerializerId.Should().Be("serializer_id");
+            Assert.Equal("persistence_id", snapshotColumns.PersistenceId);
+            Assert.Equal("sequence_number", snapshotColumns.SequenceNumber);
+            Assert.Equal("created", snapshotColumns.Created);
+            Assert.Equal("snapshot", snapshotColumns.Snapshot);
+            Assert.Equal("manifest", snapshotColumns.Manifest);
+            Assert.Equal("serializer_id", snapshotColumns.SerializerId);
         }
 
         [Fact(DisplayName = "Snapshot config with SqlServer compatibility should contain correct column names")]
@@ -89,7 +88,7 @@ namespace Akka.Persistence.Sql.Tests.Settings
                 .WithFallback(_defaultConfig)
                 .GetConfig("akka.persistence.snapshot-store.sql");
 
-            snapshotHocon.Should().NotBeNull();
+            Assert.NotNull(snapshotHocon);
 
             var snapshot = new SnapshotConfig(snapshotHocon);
 
@@ -97,17 +96,17 @@ namespace Akka.Persistence.Sql.Tests.Settings
             AssertDefaultSnapshotConfig(snapshot);
 
             var tableConfig = snapshot.TableConfig;
-            tableConfig.SchemaName.Should().Be("dbo");
-            tableConfig.SnapshotTable.Name.Should().Be("SnapshotStore");
+            Assert.Equal("dbo", tableConfig.SchemaName);
+            Assert.Equal("SnapshotStore", tableConfig.SnapshotTable.Name);
 
             // assert default snapshot column names
             var snapshotColumns = tableConfig.SnapshotTable.ColumnNames;
-            snapshotColumns.PersistenceId.Should().Be("PersistenceId");
-            snapshotColumns.SequenceNumber.Should().Be("SequenceNr");
-            snapshotColumns.Created.Should().Be("Timestamp");
-            snapshotColumns.Snapshot.Should().Be("Snapshot");
-            snapshotColumns.Manifest.Should().Be("Manifest");
-            snapshotColumns.SerializerId.Should().Be("SerializerId");
+            Assert.Equal("PersistenceId", snapshotColumns.PersistenceId);
+            Assert.Equal("SequenceNr", snapshotColumns.SequenceNumber);
+            Assert.Equal("Timestamp", snapshotColumns.Created);
+            Assert.Equal("Snapshot", snapshotColumns.Snapshot);
+            Assert.Equal("Manifest", snapshotColumns.Manifest);
+            Assert.Equal("SerializerId", snapshotColumns.SerializerId);
         }
 
         [Fact(DisplayName = "Snapshot config with Sqlite compatibility should contain correct column names")]
@@ -118,7 +117,7 @@ namespace Akka.Persistence.Sql.Tests.Settings
                 .WithFallback(_defaultConfig)
                 .GetConfig("akka.persistence.snapshot-store.sql");
 
-            snapshotHocon.Should().NotBeNull();
+            Assert.NotNull(snapshotHocon);
 
             var snapshot = new SnapshotConfig(snapshotHocon);
 
@@ -126,17 +125,17 @@ namespace Akka.Persistence.Sql.Tests.Settings
             AssertDefaultSnapshotConfig(snapshot);
 
             var tableConfig = snapshot.TableConfig;
-            tableConfig.SchemaName.Should().BeNullOrEmpty();
-            tableConfig.SnapshotTable.Name.Should().Be("snapshot");
+            Assert.Empty(tableConfig.SchemaName ?? string.Empty);
+            Assert.Equal("snapshot", tableConfig.SnapshotTable.Name);
 
             // assert default snapshot column names
             var snapshotColumns = tableConfig.SnapshotTable.ColumnNames;
-            snapshotColumns.PersistenceId.Should().Be("persistence_id");
-            snapshotColumns.SequenceNumber.Should().Be("sequence_nr");
-            snapshotColumns.Created.Should().Be("created_at");
-            snapshotColumns.Snapshot.Should().Be("payload");
-            snapshotColumns.Manifest.Should().Be("manifest");
-            snapshotColumns.SerializerId.Should().Be("serializer_id");
+            Assert.Equal("persistence_id", snapshotColumns.PersistenceId);
+            Assert.Equal("sequence_nr", snapshotColumns.SequenceNumber);
+            Assert.Equal("created_at", snapshotColumns.Created);
+            Assert.Equal("payload", snapshotColumns.Snapshot);
+            Assert.Equal("manifest", snapshotColumns.Manifest);
+            Assert.Equal("serializer_id", snapshotColumns.SerializerId);
         }
 
         [Fact(DisplayName = "Snapshot config with PostgreSql compatibility should contain correct column names")]
@@ -147,7 +146,7 @@ namespace Akka.Persistence.Sql.Tests.Settings
                 .WithFallback(_defaultConfig)
                 .GetConfig("akka.persistence.snapshot-store.sql");
 
-            snapshotHocon.Should().NotBeNull();
+            Assert.NotNull(snapshotHocon);
 
             var snapshot = new SnapshotConfig(snapshotHocon);
 
@@ -155,17 +154,17 @@ namespace Akka.Persistence.Sql.Tests.Settings
             AssertDefaultSnapshotConfig(snapshot);
 
             var tableConfig = snapshot.TableConfig;
-            tableConfig.SchemaName.Should().Be("public");
-            tableConfig.SnapshotTable.Name.Should().Be("snapshot_store");
+            Assert.Equal("public", tableConfig.SchemaName);
+            Assert.Equal("snapshot_store", tableConfig.SnapshotTable.Name);
 
             // assert default snapshot column names
             var snapshotColumns = tableConfig.SnapshotTable.ColumnNames;
-            snapshotColumns.PersistenceId.Should().Be("persistence_id");
-            snapshotColumns.SequenceNumber.Should().Be("sequence_nr");
-            snapshotColumns.Created.Should().Be("created_at");
-            snapshotColumns.Snapshot.Should().Be("payload");
-            snapshotColumns.Manifest.Should().Be("manifest");
-            snapshotColumns.SerializerId.Should().Be("serializer_id");
+            Assert.Equal("persistence_id", snapshotColumns.PersistenceId);
+            Assert.Equal("sequence_nr", snapshotColumns.SequenceNumber);
+            Assert.Equal("created_at", snapshotColumns.Created);
+            Assert.Equal("payload", snapshotColumns.Snapshot);
+            Assert.Equal("manifest", snapshotColumns.Manifest);
+            Assert.Equal("serializer_id", snapshotColumns.SerializerId);
         }
 
         [Fact(DisplayName = "Snapshot config with MySql compatibility should contain correct column names")]
@@ -176,7 +175,7 @@ namespace Akka.Persistence.Sql.Tests.Settings
                 .WithFallback(_defaultConfig)
                 .GetConfig("akka.persistence.snapshot-store.sql");
 
-            snapshotHocon.Should().NotBeNull();
+            Assert.NotNull(snapshotHocon);
 
             var snapshot = new SnapshotConfig(snapshotHocon);
 
@@ -184,36 +183,36 @@ namespace Akka.Persistence.Sql.Tests.Settings
             AssertDefaultSnapshotConfig(snapshot);
 
             var tableConfig = snapshot.TableConfig;
-            tableConfig.SchemaName.Should().BeNullOrEmpty();
-            tableConfig.SnapshotTable.Name.Should().Be("snapshot_store");
+            Assert.Empty(tableConfig.SchemaName ?? string.Empty);
+            Assert.Equal("snapshot_store", tableConfig.SnapshotTable.Name);
 
             // assert default snapshot column names
             var snapshotColumns = tableConfig.SnapshotTable.ColumnNames;
-            snapshotColumns.PersistenceId.Should().Be("persistence_id");
-            snapshotColumns.SequenceNumber.Should().Be("sequence_nr");
-            snapshotColumns.Created.Should().Be("created_at");
-            snapshotColumns.Snapshot.Should().Be("snapshot");
-            snapshotColumns.Manifest.Should().Be("manifest");
-            snapshotColumns.SerializerId.Should().Be("serializer_id");
+            Assert.Equal("persistence_id", snapshotColumns.PersistenceId);
+            Assert.Equal("sequence_nr", snapshotColumns.SequenceNumber);
+            Assert.Equal("created_at", snapshotColumns.Created);
+            Assert.Equal("snapshot", snapshotColumns.Snapshot);
+            Assert.Equal("manifest", snapshotColumns.Manifest);
+            Assert.Equal("serializer_id", snapshotColumns.SerializerId);
         }
 
         private static void AssertDefaultSnapshotConfig(SnapshotConfig snapshot)
         {
-            snapshot.ConnectionString.Should().BeNullOrEmpty();
-            snapshot.ProviderName.Should().BeNullOrEmpty();
-            snapshot.UseCloneConnection.Should().BeTrue();
-            snapshot.DefaultSerializer.Should().BeNullOrEmpty();
-            snapshot.UseSharedDb.Should().BeNullOrEmpty();
-            snapshot.ReadIsolationLevel.Should().Be(IsolationLevel.Unspecified);
-            snapshot.WriteIsolationLevel.Should().Be(IsolationLevel.Unspecified);
+            Assert.Empty(snapshot.ConnectionString ?? string.Empty);
+            Assert.Empty(snapshot.ProviderName ?? string.Empty);
+            Assert.True(snapshot.UseCloneConnection);
+            Assert.Empty(snapshot.DefaultSerializer ?? string.Empty);
+            Assert.Empty(snapshot.UseSharedDb ?? string.Empty);
+            Assert.Equal(IsolationLevel.Unspecified, snapshot.ReadIsolationLevel);
+            Assert.Equal(IsolationLevel.Unspecified, snapshot.WriteIsolationLevel);
 
             var pluginConfig = snapshot.PluginConfig;
             var daoType = Type.GetType(pluginConfig.Dao);
-            daoType.Should().Be(typeof(ByteArraySnapshotDao));
+            Assert.Equal(typeof(ByteArraySnapshotDao), daoType);
 
             var daoConfig = snapshot.IDaoConfig;
-            daoConfig.SqlCommonCompatibilityMode.Should().BeFalse();
-            daoConfig.Parallelism.Should().Be(0); // this is not set
+            Assert.False(daoConfig.SqlCommonCompatibilityMode);
+            Assert.Equal(0, daoConfig.Parallelism); // this is not set
         }
     }
 }
