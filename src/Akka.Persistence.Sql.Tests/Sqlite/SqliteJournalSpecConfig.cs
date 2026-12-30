@@ -7,7 +7,6 @@
 using System;
 using Akka.Configuration;
 using Akka.Persistence.Sql.Tests.Common.Containers;
-using FluentAssertions.Extensions;
 
 namespace Akka.Persistence.Sql.Tests.Sqlite
 {
@@ -15,7 +14,7 @@ namespace Akka.Persistence.Sql.Tests.Sqlite
     {
         public static Configuration.Config Create(ITestContainer fixture)
         {
-            if (!fixture.InitializeDbAsync().Wait(10.Seconds()))
+            if (!fixture.InitializeDbAsync().Wait(TimeSpan.FromSeconds(10)))
                 throw new Exception("Failed to clean up database in 10 seconds");
 
             return ConfigurationFactory.ParseString(
@@ -40,7 +39,7 @@ namespace Akka.Persistence.Sql.Tests.Sqlite
             ITestContainer fixture,
             bool nativeMode = false)
         {
-            if (!fixture.InitializeDbAsync().Wait(10.Seconds()))
+            if (!fixture.InitializeDbAsync().Wait(TimeSpan.FromSeconds(10)))
                 throw new Exception("Failed to clean up database in 10 seconds");
 
             return ConfigurationFactory.ParseString(

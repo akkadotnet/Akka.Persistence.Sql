@@ -20,4 +20,9 @@
       <ProjectReference Include="..\Akka.Persistence.Sql.Tests.Common\Akka.Persistence.Sql.Tests.Common.csproj" />
     </ItemGroup>
 
+    <!-- Run with -p:DisableDynamicTypeLoading=true to test without dynamic type loading, as under Native AOT -->
+    <ItemGroup Condition="'$(DisableDynamicTypeLoading)' == 'true'">
+      <RuntimeHostConfigurationOption Include="Akka.DynamicTypeLoading" Value="false" />
+    </ItemGroup>
+
 </Project>

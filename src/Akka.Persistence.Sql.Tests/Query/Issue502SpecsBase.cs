@@ -25,8 +25,6 @@ using Akka.Streams.TestKit;
 using Akka.TestKit;
 using Akka.TestKit.Extensions;
 using Akka.Util;
-using FluentAssertions;
-using FluentAssertions.Extensions;
 using Xunit;
 
 namespace Akka.Persistence.Sql.Tests.Query
@@ -54,7 +52,7 @@ namespace Akka.Persistence.Sql.Tests.Query
         
         private static Configuration.Config Config(TagMode tagMode, T fixture)
         {
-            if (!fixture.InitializeDbAsync().Wait(10.Seconds()))
+            if (!fixture.InitializeDbAsync().Wait(TimeSpan.FromSeconds(10)))
                 throw new Exception("Failed to clean up database in 10 seconds");
 
             return ConfigurationFactory.ParseString(
@@ -120,7 +118,7 @@ namespace Akka.Persistence.Sql.Tests.Query
             var probe = reader.CurrentAllEvents(Offset.NoOffset())
                 .RunWith(this.SinkProbe<EventEnvelope>(), _materializer);
 
-            await probe.ExpectSubscriptionAsync().WaitAsync(1.Seconds());
+            await probe.ExpectSubscriptionAsync().WaitAsync(TimeSpan.FromSeconds(1));
             await probe.RequestAsync(10);
         
             await ValidateRepresentation(probe, "a", 1L, "hello");
@@ -160,7 +158,7 @@ namespace Akka.Persistence.Sql.Tests.Query
             var probe = reader.CurrentAllEvents(Offset.NoOffset())
                 .RunWith(this.SinkProbe<EventEnvelope>(), _materializer);
 
-            await probe.ExpectSubscriptionAsync().WaitAsync(1.Seconds());
+            await probe.ExpectSubscriptionAsync().WaitAsync(TimeSpan.FromSeconds(1));
             await probe.RequestAsync(10);
         
             await ValidateRepresentation(probe, "a", 1L, "hello");
@@ -177,10 +175,10 @@ namespace Akka.Persistence.Sql.Tests.Query
         
         private static async Task ValidateRepresentation(TestSubscriber.Probe<EventEnvelope> p, string persistenceId, long sequenceNr, object payload)
         {
-            var next = await p.ExpectNextAsync(3.Seconds());
-            next.PersistenceId.Should().Be(persistenceId);
-            next.SequenceNr.Should().Be(sequenceNr);
-            next.Event.Should().Be(payload);
+            var next = await p.ExpectNextAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal(persistenceId, next.PersistenceId);
+            Assert.Equal(sequenceNr, next.SequenceNr);
+            Assert.Equal(payload, next.Event);
         }
     }
 }

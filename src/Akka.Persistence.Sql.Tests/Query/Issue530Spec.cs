@@ -14,10 +14,8 @@ using Akka.Persistence.Sql.Query;
 using Akka.Persistence.Sql.Tests.Common.Containers;
 using Akka.Persistence.Sql.Tests.Sqlite;
 using Akka.Persistence.TCK;
-using FluentAssertions;
 using LanguageExt.UnitsOfMeasure;
 using Xunit;
-using static FluentAssertions.FluentActions;
 
 namespace Akka.Persistence.Sql.Tests;
 
@@ -34,18 +32,14 @@ public class Issue530Spec: PluginSpec
     {
         var query = PersistenceQuery.Get(Sys);
         
-        Invoking(() =>
-            {
-                var readJournal1 = query.ReadJournalFor<SqlReadJournal>("akka.persistence.query.journal.sql");
-                var readJournal2 = query.ReadJournalFor<SqlReadJournal>("akka.persistence.query.journal.sql2");
-                var readJournal3 = query.ReadJournalFor<SqlReadJournal>("akka.persistence.query.journal.sql3");
-            })
-            .Should().NotThrow<InvalidActorNameException>();
+        query.ReadJournalFor<SqlReadJournal>("akka.persistence.query.journal.sql");
+        query.ReadJournalFor<SqlReadJournal>("akka.persistence.query.journal.sql2");
+        query.ReadJournalFor<SqlReadJournal>("akka.persistence.query.journal.sql3");
     }
 
     private static Configuration.Config Config(SqliteContainer fixture)
         {
-            if (!fixture.InitializeDbAsync().Wait(10.Seconds()))
+            if (!fixture.InitializeDbAsync().Wait(TimeSpan.FromSeconds(10)))
                 throw new Exception("Failed to clean up database in 10 seconds");
 
             var baseConfig = ConfigurationFactory.ParseString(

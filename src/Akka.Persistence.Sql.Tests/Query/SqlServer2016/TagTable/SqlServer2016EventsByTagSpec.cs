@@ -13,7 +13,6 @@ using Akka.Persistence.Sql.Journal.Types;
 using Akka.Persistence.Sql.Tests.Common.Containers;
 using Akka.Persistence.Sql.Tests.Common.Query;
 using Akka.Persistence.Sql.Tests.SqlServer;
-using FluentAssertions;
 using LinqToDB;
 using LinqToDB.Data;
 using LinqToDB.DataProvider.SqlServer;
@@ -52,14 +51,12 @@ namespace Akka.Persistence.Sql.Tests.Query.SqlServer2016.TagTable
 
             // Verify LinqToDB detected the version as SQL Server 2016
             var sqlServerProvider = db.DataProvider as SqlServerDataProvider;
-            sqlServerProvider.Should().NotBeNull();
-            sqlServerProvider!.Version.Should().Be(SqlServerVersion.v2016,
-                "LinqToDB should auto-detect compatibility level 130 as SQL Server 2016");
+            Assert.NotNull(sqlServerProvider);
+            Assert.Equal(SqlServerVersion.v2016, sqlServerProvider!.Version);
 
             // Verify our SupportsStringAggregate property returns false
             var akkaConnection = new AkkaDataConnection(LinqToDB.ProviderName.SqlServer, db);
-            akkaConnection.SupportsStringAggregate.Should().BeFalse(
-                "SQL Server 2016 does not support STRING_AGG");
+            Assert.False(akkaConnection.SupportsStringAggregate);
 
             // Act & Assert: StringAggregate should throw when converted to SQL
             var tagTable = db.GetTable<JournalTagRow>();
@@ -77,8 +74,7 @@ namespace Akka.Persistence.Sql.Tests.Query.SqlServer2016.TagTable
                 })
                 .ToList();
 
-            act.Should().Throw<Exception>(
-                "STRING_AGG is not supported on SQL Server 2016 (compatibility level 130)");
+            Assert.ThrowsAny<Exception>(act);
         }
     }
 }

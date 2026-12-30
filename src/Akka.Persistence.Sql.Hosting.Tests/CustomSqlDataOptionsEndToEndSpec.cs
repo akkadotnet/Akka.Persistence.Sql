@@ -4,6 +4,7 @@
 //  </copyright>
 // -----------------------------------------------------------------------
 
+using System;
 using System.Data.SQLite;
 using Akka.Actor;
 using Akka.Hosting;
@@ -11,9 +12,9 @@ using Akka.Persistence.Query;
 using Akka.Persistence.Sql.Config;
 using Akka.Persistence.Sql.Query;
 using Akka.Persistence.Sql.Tests.Common.Containers;
+using Akka.Serialization;
 using Akka.Streams;
 using Akka.Streams.TestKit;
-using FluentAssertions;
 using LanguageExt.UnitsOfMeasure;
 using LinqToDB;
 using Xunit;
@@ -45,6 +46,7 @@ namespace Akka.Persistence.Sql.Hosting.Tests
         protected override void ConfigureAkka(AkkaConfigurationBuilder builder, IServiceProvider provider)
         {
             builder
+                .WithCustomSerializer("test-json", new[] { typeof(List<int>) }, system => new NewtonSoftJsonSerializer(system))
                 .WithSqlPersistence(_dataOptions)
                 .WithSqlPersistence(
                     journal =>
@@ -79,7 +81,7 @@ namespace Akka.Persistence.Sql.Hosting.Tests
         [Fact]
         public async Task Should_Start_ActorSystem_wth_Sql_Persistence()
         {
-            var timeout = 3.Seconds();
+            var timeout = TimeSpan.FromSeconds(3);
 
             #region Default SQL plugin
             
@@ -95,7 +97,7 @@ namespace Akka.Persistence.Sql.Hosting.Tests
             var snapshot = await myPersistentActor.Ask<int[]>(GetAll, timeout);
 
             // assert
-            snapshot.Should().BeEquivalentTo(new[] { 1, 2 });
+            Assert.Equivalent(new[] { 1, 2 }, snapshot, strict: true);
             
             #endregion
 
@@ -113,7 +115,7 @@ namespace Akka.Persistence.Sql.Hosting.Tests
             var customSnapshot = await customMyPersistentActor.Ask<int[]>(GetAll, timeout);
 
             // assert
-            customSnapshot.Should().BeEquivalentTo(new[] { 1, 2 });
+            Assert.Equivalent(new[] { 1, 2 }, customSnapshot, strict: true);
             
             #endregion
             
@@ -123,38 +125,38 @@ namespace Akka.Persistence.Sql.Hosting.Tests
             var myPersistentActor2 = Sys.ActorOf(Props.Create(() => new MyPersistenceActor(PId)));
 
             var snapshot2 = await myPersistentActor2.Ask<int[]>(GetAll, timeout);
-            snapshot2.Should().BeEquivalentTo(new[] { 1, 2 });
+            Assert.Equivalent(new[] { 1, 2 }, snapshot2, strict: true);
 
             await customMyPersistentActor.GracefulStop(timeout);
             var customMyPersistentActor2 = Sys.ActorOf(Props.Create(() => new MyCustomPersistenceActor(PId)));
 
             var customSnapshot2 = await customMyPersistentActor2.Ask<int[]>(GetAll, timeout);
-            customSnapshot2.Should().BeEquivalentTo(new[] { 1, 2 });
+            Assert.Equivalent(new[] { 1, 2 }, customSnapshot2, strict: true);
             
             // validate configs
             var config = Sys.Settings.Config;
-            config.GetString("akka.persistence.journal.plugin").Should().Be("akka.persistence.journal.sql");
-            config.GetString("akka.persistence.snapshot-store.plugin").Should().Be("akka.persistence.snapshot-store.sql");
+            Assert.Equal("akka.persistence.journal.sql", config.GetString("akka.persistence.journal.plugin"));
+            Assert.Equal("akka.persistence.snapshot-store.sql", config.GetString("akka.persistence.snapshot-store.plugin"));
 
             var setupOption = Sys.Settings.Setup.Get<MultiDataOptionsSetup>();
-            setupOption.HasValue.Should().BeTrue();
+            Assert.True(setupOption.HasValue);
             var setup = setupOption.Value;
             
             var customJournalConfig = config.GetConfig("akka.persistence.journal.custom");
-            customJournalConfig.Should().NotBeNull();
-            customJournalConfig.GetString("connection-string").Should().Be(string.Empty);
-            customJournalConfig.GetString("provider-name").Should().Be(string.Empty);
+            Assert.NotNull(customJournalConfig);
+            Assert.Equal(string.Empty, customJournalConfig.GetString("connection-string"));
+            Assert.Equal(string.Empty, customJournalConfig.GetString("provider-name"));
 
-            setup.TryGetDataOptionsFor("akka.persistence.journal.custom", out var journalDataOptions).Should().BeTrue();
-            journalDataOptions.Should().Be(_dataOptions);
+            Assert.True(setup.TryGetDataOptionsFor("akka.persistence.journal.custom", out var journalDataOptions));
+            Assert.Equal(_dataOptions, journalDataOptions);
 
             var customSnapshotConfig = config.GetConfig("akka.persistence.snapshot-store.custom");
-            customSnapshotConfig.Should().NotBeNull();
-            customSnapshotConfig.GetString("connection-string").Should().Be(string.Empty);
-            customSnapshotConfig.GetString("provider-name").Should().Be(string.Empty);
+            Assert.NotNull(customSnapshotConfig);
+            Assert.Equal(string.Empty, customSnapshotConfig.GetString("connection-string"));
+            Assert.Equal(string.Empty, customSnapshotConfig.GetString("provider-name"));
 
-            setup.TryGetDataOptionsFor("akka.persistence.snapshot-store.custom", out var snapshotDataOptions).Should().BeTrue();
-            snapshotDataOptions.Should().Be(_dataOptions);
+            Assert.True(setup.TryGetDataOptionsFor("akka.persistence.snapshot-store.custom", out var snapshotDataOptions));
+            Assert.Equal(_dataOptions, snapshotDataOptions);
 
             // validate that query is working
             var readJournal = Sys.ReadJournalFor<SqlReadJournal>("akka.persistence.query.journal.sql");
@@ -176,12 +178,12 @@ namespace Akka.Persistence.Sql.Hosting.Tests
             // Probe the database directly to make sure that all tables were created properly
             var tables = await GetTableNamesAsync(_fixture.ConnectionString);
 
-            tables.Should().Contain("journal");
-            tables.Should().Contain("tags");
-            tables.Should().Contain("snapshot");
-            tables.Should().Contain("journal2");
-            tables.Should().Contain("tags2");
-            tables.Should().Contain("snapshot2");
+            Assert.Contains("journal", tables);
+            Assert.Contains("tags", tables);
+            Assert.Contains("snapshot", tables);
+            Assert.Contains("journal2", tables);
+            Assert.Contains("tags2", tables);
+            Assert.Contains("snapshot2", tables);
         }
 
         private static async Task<string[]> GetTableNamesAsync(string connectionString)

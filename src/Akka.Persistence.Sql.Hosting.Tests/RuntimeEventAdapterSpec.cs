@@ -10,9 +10,9 @@ using Akka.Persistence.Query;
 using Akka.Persistence.Sql.Hosting;
 using Akka.Persistence.Sql.Query;
 using Akka.Persistence.Sql.Tests.Common.Containers;
+using Akka.Serialization;
 using Akka.Streams;
 using Akka.Streams.Dsl;
-using FluentAssertions;
 using Microsoft.Extensions.Logging;
 using Xunit;
 
@@ -44,6 +44,8 @@ public class RuntimeEventAdapterSpec : Akka.Hosting.TestKit.TestKit, IClassFixtu
 
     protected override void ConfigureAkka(AkkaConfigurationBuilder builder, IServiceProvider provider)
     {
+        builder.WithCustomSerializer("test-json", new[] { typeof(TestEvent) }, system => new NewtonSoftJsonSerializer(system));
+
         // Mimic the user's scenario from issue #552:
         // 1. First call: Set up global persistence with event adapters (for tagging) using NEW callback API
         builder.WithSqlPersistence(
@@ -210,12 +212,12 @@ public class RuntimeEventAdapterSpec : Akka.Hosting.TestKit.TestKit, IClassFixtu
         Output.WriteLine($"Received {events.Count} events from query");
 
         // Assert - verify that events were tagged (meaning event adapter worked)
-        events.Should().HaveCount(3, "all 3 events should be tagged");
+        Assert.Equal(3, events.Count);
 
         var eventData = events.Select(e => ((TestEvent)e.Event).Data).ToList();
-        eventData.Should().Contain("event-1");
-        eventData.Should().Contain("event-2");
-        eventData.Should().Contain("event-3");
+        Assert.Contains("event-1", eventData);
+        Assert.Contains("event-2", eventData);
+        Assert.Contains("event-3", eventData);
     }
 
     [Fact]
@@ -257,7 +259,7 @@ public class RuntimeEventAdapterSpec : Akka.Hosting.TestKit.TestKit, IClassFixtu
             .ToList();
 
         // Assert - events persisted through sharding journal should NOT be tagged
-        shardingTaggedEvents.Should().BeEmpty("events should not be tagged when using sharding journal without adapters");
-        TestEventTagger.CallCount.Should().Be(0, "adapter should not be called for sharding journal");
+        Assert.Empty(shardingTaggedEvents);
+        Assert.Equal(0, TestEventTagger.CallCount);
     }
 }

@@ -4,6 +4,7 @@
 //  </copyright>
 // -----------------------------------------------------------------------
 
+using System;
 using Akka.Actor;
 using Akka.Event;
 using Akka.Hosting;
@@ -14,8 +15,6 @@ using Akka.Persistence.Sql.Tests.Common.Containers;
 using Akka.Persistence.TCK.Query;
 using Akka.Streams;
 using Akka.Streams.TestKit;
-using FluentAssertions;
-using FluentAssertions.Extensions;
 using LinqToDB;
 using Xunit;
 
@@ -34,7 +33,7 @@ namespace Akka.Persistence.Sql.Hosting.Tests
         {
             _fixture = fixture;
 
-            if (!_fixture.InitializeDbAsync().Wait(10.Seconds()))
+            if (!_fixture.InitializeDbAsync().Wait(TimeSpan.FromSeconds(10)))
                 throw new Exception("Failed to clean up database in 10 seconds");
         }
 
@@ -60,7 +59,7 @@ namespace Akka.Persistence.Sql.Hosting.Tests
 
             // Act - persist an event
             actor.Tell("test-event");
-            await ExpectMsgAsync<string>("ACK", 3.Seconds());
+            await ExpectMsgAsync<string>("ACK", TimeSpan.FromSeconds(3));
 
             // Verify the event was persisted
             var readJournal = Sys.ReadJournalFor<SqlReadJournal>("akka.persistence.query.journal.sql");
@@ -68,9 +67,9 @@ namespace Akka.Persistence.Sql.Hosting.Tests
             var probe = source.RunWith(this.SinkProbe<EventEnvelope>(), Sys.Materializer());
 
             probe.Request(1);
-            var envelope = await probe.ExpectNextAsync(3.Seconds());
-            envelope.PersistenceId.Should().Be(PId);
-            envelope.Event.Should().Be("test-event");
+            var envelope = await probe.ExpectNextAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal(PId, envelope.PersistenceId);
+            Assert.Equal("test-event", envelope.Event);
             await probe.ExpectCompleteAsync();
         }
 

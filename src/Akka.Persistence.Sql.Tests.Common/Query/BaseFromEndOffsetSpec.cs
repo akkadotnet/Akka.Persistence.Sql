@@ -14,7 +14,6 @@ using Akka.Persistence.Sql.Tests.Common.Containers;
 using Akka.Persistence.Sql.Utility;
 using Akka.Persistence.TCK.Query;
 using Akka.TestKit.Extensions;
-using FluentAssertions.Extensions;
 using Xunit;
 
 namespace Akka.Persistence.Sql.Tests.Common.Query
@@ -27,12 +26,12 @@ namespace Akka.Persistence.Sql.Tests.Common.Query
             ReadJournal = Sys.ReadJournalFor<SqlReadJournal>(SqlReadJournal.Identifier);
 
             var journal = Persistence.Instance.Apply(Sys).JournalFor(null);
-            journal.Ask<Initialized>(IsInitialized.Instance).Wait(3.Seconds());
+            journal.Ask<Initialized>(IsInitialized.Instance).Wait(TimeSpan.FromSeconds(3));
         }
 
         private static Akka.Configuration.Config Config(TagMode tagMode, T fixture)
         {
-            if (!fixture.InitializeDbAsync().Wait(10.Seconds()))
+            if (!fixture.InitializeDbAsync().Wait(TimeSpan.FromSeconds(10)))
                 throw new Exception("Failed to clean up database in 10 seconds");
 
             return ConfigurationFactory.ParseString(

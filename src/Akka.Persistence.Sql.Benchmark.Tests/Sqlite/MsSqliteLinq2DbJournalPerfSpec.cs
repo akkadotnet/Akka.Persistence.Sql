@@ -9,7 +9,6 @@ using System.Threading.Tasks;
 using Akka.Configuration;
 using Akka.Persistence.Sql.Config;
 using Akka.Persistence.Sql.Tests.Common.Containers;
-using FluentAssertions.Extensions;
 using Xunit;
 
 namespace Akka.Persistence.Sql.Benchmark.Tests.Sqlite
@@ -269,7 +268,7 @@ namespace Akka.Persistence.Sql.Benchmark.Tests.Sqlite
             TagTableQueryableInsertMode tagTableQueryableInsertMode,
             bool forceTagging)
         {
-            if (!fixture.InitializeDbAsync().Wait(10.Seconds()))
+            if (!fixture.InitializeDbAsync().Wait(TimeSpan.FromSeconds(10)))
                 throw new Exception("Failed to initialize SQLite in-memory database in 10 seconds");
 
             // Optionally wire up the CmdEventTagger to stamp 2 tags on every persisted event.

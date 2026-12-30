@@ -5,7 +5,6 @@
 // -----------------------------------------------------------------------
 
 using Akka.Persistence.Sql.Db;
-using FluentAssertions;
 using LinqToDB.Data;
 using LinqToDB.DataProvider.SqlServer;
 using Xunit;
@@ -26,8 +25,7 @@ namespace Akka.Persistence.Sql.Tests.Settings
             using var dataConnection = new DataConnection(dataProvider, "Server=fake;Database=fake;");
             var akkaConnection = new AkkaDataConnection(LinqToDB.ProviderName.SqlServer, dataConnection);
 
-            akkaConnection.SupportsStringAggregate.Should().BeFalse(
-                $"SQL Server {version} does not support STRING_AGG");
+            Assert.False(akkaConnection.SupportsStringAggregate);
         }
 
         [Theory(DisplayName = "SQL Server 2017 and above should support StringAggregate")]
@@ -40,8 +38,7 @@ namespace Akka.Persistence.Sql.Tests.Settings
             using var dataConnection = new DataConnection(dataProvider, "Server=fake;Database=fake;");
             var akkaConnection = new AkkaDataConnection(LinqToDB.ProviderName.SqlServer, dataConnection);
 
-            akkaConnection.SupportsStringAggregate.Should().BeTrue(
-                $"SQL Server {version} supports STRING_AGG");
+            Assert.True(akkaConnection.SupportsStringAggregate);
         }
 
         [Fact(DisplayName = "Non-SQL Server providers should always support StringAggregate")]
@@ -53,8 +50,7 @@ namespace Akka.Persistence.Sql.Tests.Settings
             using var dataConnection = new DataConnection(dataProvider, "Host=fake;Database=fake;");
             var akkaConnection = new AkkaDataConnection(LinqToDB.ProviderName.PostgreSQL15, dataConnection);
 
-            akkaConnection.SupportsStringAggregate.Should().BeTrue(
-                "non-SQL Server providers support STRING_AGG or GROUP_CONCAT equivalents");
+            Assert.True(akkaConnection.SupportsStringAggregate);
         }
     }
 }

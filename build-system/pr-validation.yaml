@@ -48,3 +48,11 @@ jobs:
       name: 'linux_mysql'
       displayName: 'Linux - MySQL'
       testFilter: 'FullyQualifiedName~MySql'
+
+  # The Hosting tests again, without dynamic type loading. The jobs above cover the database connectivity checks.
+  - template: linux-test.template.yaml
+    parameters:
+      name: 'linux_hosting_no_dynamic_loading'
+      displayName: 'Linux - Hosting, dynamic type loading off'
+      testFilter: 'FullyQualifiedName~Akka.Persistence.Sql.Hosting&FullyQualifiedName!~SqlServer&FullyQualifiedName!~PostgreSql&FullyQualifiedName!~MySql'
+      msbuildArguments: '-p:DisableDynamicTypeLoading=true'
