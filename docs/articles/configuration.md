@@ -71,7 +71,7 @@ Maximum number of parameters in a single batched journal insert command, and in 
 
 The default of `0` uses LinqToDB's BulkCopy parameter limit for the provider. A positive value replaces that limit, so it can lower or raise it.
 
-The value is not checked against what the database or driver accepts. If it is set above that limit, large writes fail at runtime with a database error and are rolled back. SQL Server allows at most 2100 parameters per command, PostgreSQL 65535, and SQLite 32766 (or the `SQLITE_MAX_VARIABLE_NUMBER` the native library was built with).
+The value is not checked against the database or driver limit. If a large write exceeds the limit, the database rejects the command and the transaction rolls back. SQL Server allows at most 2,100 parameters per command and PostgreSQL allows 65,535. SQLite defaults to 999 before version 3.32.0 and 32,766 starting with version 3.32.0. The actual [SQLite parameter limit](https://www.sqlite.org/limits.html#max_variable_number) depends on the native library's `SQLITE_MAX_VARIABLE_NUMBER` build setting and can be lowered at runtime.
 
 With Akka.Hosting, use `AsQueryableInsertMaxParameters` on `SqlJournalOptions`.
 
