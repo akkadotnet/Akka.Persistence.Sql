@@ -69,7 +69,7 @@
     <PackageVersion Include="xunit.v3" Version="$(Xunit3Version)" />
     <PackageVersion Include="xunit.v3.extensibility.core" Version="$(Xunit3Version)" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="3.1.5" />
-    <PackageVersion Include="coverlet.collector" Version="6.0.2" />
+    <PackageVersion Include="coverlet.collector" Version="10.1.1" />
     <PackageVersion Include="Microsoft.Extensions.Hosting" Version="$(MicrosoftExtensionsVersion)" />
   </ItemGroup>
   <!-- SourceLink support for all Akka.NET projects -->
