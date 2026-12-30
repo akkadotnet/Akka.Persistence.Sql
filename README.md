@@ -358,6 +358,10 @@ scalar values in SQL while keeping persistence IDs, messages, manifests, and
 writer UUIDs parameterized. Other providers and tag modes retain the standard
 insert path. Batching does not install an FK or change transaction boundaries.
 
+Batches with no tagged events and writes with a single tagged event use the
+standard insert path. See [Batching options](docs/articles/configuration.md#tagtable-asqueryable-insert-mode)
+for the parameter and SQL length limits.
+
 This backport upgrades LinqToDB to **6.5.1 for all users**, including those with
 batching off. The plugin retains its .NET Standard 2.0/.NET 6 targets and Akka 1.5
 dependencies, but advanced LinqToDB integrations need an upgrade review:
