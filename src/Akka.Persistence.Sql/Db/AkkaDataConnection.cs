@@ -8,6 +8,7 @@ using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Data.Common;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Threading;
@@ -43,6 +44,13 @@ namespace Akka.Persistence.Sql.Db
         public bool UseDateTime { get; }
 
         public IDataProvider DataProvider => _connection.DataProvider;
+
+        /// <summary>
+        ///     Escape hatch for custom queries that need the mapped tables or the underlying LinqToDB
+        ///     connection. Not part of the supported API; see <see cref="AdvancedDataAccess" />.
+        /// </summary>
+        [Experimental(ExperimentalApis.AdvancedAccess)]
+        public AdvancedDataAccess Advanced => new(_connection);
 
         internal bool SupportsTagTableQueryableInsert
             => DataProvider.Name.StartsWith(LinqToDB.ProviderName.SqlServer, StringComparison.OrdinalIgnoreCase)

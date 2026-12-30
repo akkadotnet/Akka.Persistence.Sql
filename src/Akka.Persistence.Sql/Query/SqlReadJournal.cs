@@ -7,6 +7,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -17,8 +18,10 @@ using Akka.Persistence.Journal;
 using Akka.Persistence.Query;
 using Akka.Persistence.Sql.Config;
 using Akka.Persistence.Sql.Db;
+using Akka.Persistence.Sql.Extensions;
 using Akka.Persistence.Sql.Journal;
 using Akka.Persistence.Sql.Journal.Dao;
+using Akka.Persistence.Sql.Journal.Types;
 using Akka.Persistence.Sql.Query.Dao;
 using Akka.Persistence.Sql.Query.InternalProtocol;
 using Akka.Persistence.Sql.Utility;
@@ -45,12 +48,14 @@ namespace Akka.Persistence.Sql.Query
         private readonly Source<long, ICancelable> _delaySource;
         private readonly EventAdapters _eventAdapters;
         private readonly IActorRef _journalSequenceActor;
+        private readonly DbStateHolder _customQueryState;
         private readonly ActorMaterializer _mat;
         private readonly ReadJournalConfig _readJournalConfig;
         private readonly ByteArrayReadJournalDao _readJournalDao;
         private readonly ExtendedActorSystem _system;
         private readonly IActorRef _queryPermitter;
         private readonly ILoggingAdapter _log;
+        private readonly ByteArrayJournalSerializer _serializer;
 
         public SqlReadJournal(
             ExtendedActorSystem system,
@@ -88,16 +93,26 @@ namespace Akka.Persistence.Sql.Query
                 Props.Create(() => new QueryThrottler(_readJournalConfig.MaxConcurrentQueries)), 
                 $"{_readJournalConfig.PluginId}-query-permitter");
 
+            _serializer = new ByteArrayJournalSerializer(
+                journalConfig: _readJournalConfig,
+                serializer: system.Serialization,
+                separator: _readJournalConfig.PluginConfig.TagSeparator,
+                writerUuid: null);
+
+            _customQueryState = new DbStateHolder(
+                connectionFactory: connFact,
+                isolationLevel: _readJournalConfig.ReadIsolationLevel,
+                shutdownToken: default,
+                mode: _readJournalConfig.PluginConfig.TagMode,
+                queryPermitter: _queryPermitter,
+                queryThrottleTimeout: _readJournalConfig.QueryThrottleTimeout);
+
             _readJournalDao = new ByteArrayReadJournalDao(
                 scheduler: system.Scheduler.Advanced,
                 materializer: _mat,
                 connectionFactory: connFact,
                 readJournalConfig: _readJournalConfig,
-                serializer: new ByteArrayJournalSerializer(
-                    journalConfig: _readJournalConfig,
-                    serializer: system.Serialization,
-                    separator: _readJournalConfig.PluginConfig.TagSeparator,
-                    writerUuid: null),
+                serializer: _serializer,
                 _queryPermitter,
                 // TODO: figure out a way to signal shutdown to the query executor here
                 default);
@@ -113,6 +128,13 @@ namespace Akka.Persistence.Sql.Query
         }
 
         public static string Identifier => "akka.persistence.query.journal.sql";
+
+        /// <summary>
+        ///     Escape hatch for building custom queries on top of this read journal. Not part of the
+        ///     supported API; see <see cref="AdvancedReadJournal" />.
+        /// </summary>
+        [Experimental(ExperimentalApis.AdvancedAccess)]
+        public AdvancedReadJournal Advanced => new(this);
 
         public Source<EventEnvelope, NotUsed> AllEvents(Offset offset)
             => offset is FromEnd fe
@@ -212,6 +234,39 @@ namespace Akka.Persistence.Sql.Query
                         return Next;
                     });
 
+        internal Task<T> ExecuteCustomQueryAsync<T>(
+            Func<AkkaDataConnection, CancellationToken, Task<T>> query,
+            CancellationToken token)
+            => _customQueryState.ConnectionFactory.ExecuteQueryWithTransactionAsync(_customQueryState, token, query);
+
+        internal async Task<long> GetMaxOrderingIdAsync(CancellationToken token)
+            => (await AskMaxOrderingIdAsync(token)).Max;
+
+        internal EventEnvelope[] ToEnvelopes(JournalRow row)
+        {
+            var (representation, tags, ordering) = _serializer.DeserializeRow(row).Get();
+            return ToEnvelopes(representation, tags, ordering);
+        }
+
+        private Task<MaxOrderingId> AskMaxOrderingIdAsync(CancellationToken token)
+            => _journalSequenceActor.Ask<MaxOrderingId>(
+                GetMaxOrderingId.Instance,
+                _readJournalConfig.JournalSequenceRetrievalConfiguration.AskTimeout,
+                token);
+
+        private EventEnvelope[] ToEnvelopes(IPersistentRepresentation representation, string[] tags, long ordering)
+            => AdaptEvents(representation)
+                .Select(
+                    r =>
+                        new EventEnvelope(
+                            offset: new Sequence(ordering),
+                            persistenceId: r.PersistenceId,
+                            sequenceNr: r.SequenceNr,
+                            @event: r.Payload,
+                            timestamp: r.Timestamp,
+                            tags: tags))
+                .ToArray();
+
         private IImmutableList<IPersistentRepresentation> AdaptEvents(
             IPersistentRepresentation persistentRepresentation)
             => _eventAdapters
@@ -252,17 +307,7 @@ namespace Akka.Persistence.Sql.Query
                     a =>
                     {
                         var (representation, tags, ordering) = a;
-                        return AdaptEvents(representation)
-                            .Select(
-                                r =>
-                                    new EventEnvelope(
-                                        offset: new Sequence(ordering),
-                                        persistenceId: r.PersistenceId,
-                                        sequenceNr: r.SequenceNr,
-                                        @event: r.Payload,
-                                        timestamp: r.Timestamp,
-                                        tags: tags))
-                            .ToArray();
+                        return ToEnvelopes(representation, tags, ordering);
                     });
         }
 
@@ -282,16 +327,7 @@ namespace Akka.Persistence.Sql.Query
                     a =>
                     {
                         var (representation, tags, ordering) = a;
-                        return AdaptEvents(representation)
-                            .Select(
-                                r =>
-                                    new EventEnvelope(
-                                        offset: new Sequence(ordering),
-                                        persistenceId: r.PersistenceId,
-                                        sequenceNr: r.SequenceNr,
-                                        @event: r.Payload,
-                                        timestamp: r.Timestamp,
-                                        tags: tags));
+                        return ToEnvelopes(representation, tags, ordering);
                     });
         }
 
@@ -327,12 +363,11 @@ namespace Akka.Persistence.Sql.Query
             Func<IReadOnlyList<T>, IEnumerable<EventEnvelope>> envelopesOf,
             [EnumeratorCancellation] CancellationToken token = default)
         {
-            var askTimeout = _readJournalConfig.JournalSequenceRetrievalConfiguration.AskTimeout;
             var batchSize = _readJournalConfig.MaxBufferSize;
 
             while (true)
             {
-                var queryUntil = await _journalSequenceActor.Ask<MaxOrderingId>(GetMaxOrderingId.Instance, askTimeout, token);
+                var queryUntil = await AskMaxOrderingIdAsync(token);
 
                 var xs = new List<T>();
                 await foreach (var x in batchSource(offset, queryUntil).RunAsAsyncEnumerable(_mat).WithCancellation(token))

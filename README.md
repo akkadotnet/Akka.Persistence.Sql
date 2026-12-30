@@ -32,6 +32,7 @@ If you're migrating from legacy `Akka.Persistence.Sql.Common` based plugins, you
 - [Configuration](./docs/articles/configuration.md)
   * [Journal](./docs/articles/configuration.md#journal)
   * [Snapshot Store](./docs/articles/configuration.md#snapshot-store)
+- [Custom Queries (Escape Hatch)](./docs/articles/custom-queries.md)
 - [DDL Scripts for Database Schema Management](#ddl-scripts-for-database-schema-management)
 - [Database-Side Journal Retention](#database-side-journal-retention)
   * [Optional Tag-Table Foreign Keys](#optional-tag-table-foreign-keys)
