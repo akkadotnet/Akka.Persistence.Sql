@@ -27,7 +27,12 @@ namespace Akka.Persistence.Sql.Benchmark.Tests
     public abstract class SqlJournalPerfSpec<T> : Akka.TestKit.Xunit.TestKit where T : ITestContainer
     {
         // Number of measurement iterations each test will be run.
-        private const int MeasurementIterations = 101;
+        // AKKA_PERSISTENCE_SQL_BENCH_ITERATIONS overrides it for shorter comparison runs.
+        private static readonly int MeasurementIterations =
+            int.TryParse(Environment.GetEnvironmentVariable("AKKA_PERSISTENCE_SQL_BENCH_ITERATIONS"), out var iterations) &&
+            iterations > 0
+                ? iterations
+                : 101;
         private const double OutlierRejectionSigma = 2;
 
         // Number of messages sent to the PersistentActor under test for each test iteration

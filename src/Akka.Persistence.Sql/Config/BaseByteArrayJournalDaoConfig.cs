@@ -23,6 +23,10 @@ namespace Akka.Persistence.Sql.Config
             SqlCommonCompatibilityMode = config.GetBoolean("delete-compatibility-mode");
             AsQueryableInsertSqlLengthLimit = config.GetInt("tagtable-asqueryable-insert-sql-length-limit", 5_000_000);
             AsQueryableInsertMaxParameters = config.GetInt("tagtable-asqueryable-insert-max-parameters", 0);
+            TagTableQueryableSingleStatement = config.GetBoolean("tagtable-asqueryable-single-statement", false);
+            TagTableQueryableSingleStatementUnnest = config.GetBoolean("tagtable-asqueryable-single-statement-unnest", false);
+
+            TagTableQueryableTagsAsJson = config.GetBoolean("tagtable-asqueryable-tags-as-json", false);
 
             // Parse the enum-style key first, then fall back to the legacy bool key
             // for backward compatibility (true -> Inline, false -> Off).
@@ -84,5 +88,25 @@ namespace Akka.Persistence.Sql.Config
         /// fast-path insert. See <see cref="TagTableQueryableInsertMode"/> for options.
         /// </summary>
         public TagTableQueryableInsertMode TagTableQueryableInsertMode { get; }
+
+        /// <summary>
+        ///     Experimental, PostgreSQL only. When the tag-table fast path is enabled, inserts journal rows and
+        ///     their tag rows in a single statement through a data-modifying CTE
+        ///     (LinqToDB <c>InsertWithOutputQuery</c>) instead of two round trips.
+        /// </summary>
+        public bool TagTableQueryableSingleStatement { get; }
+
+        /// <summary>
+        ///     Experimental, PostgreSQL only, with <see cref="TagTableQueryableSingleStatement"/>. Sends the tag rows
+        ///     as <c>UNNEST</c> array parameters instead of a <c>VALUES</c> row per tag.
+        /// </summary>
+        public bool TagTableQueryableSingleStatementUnnest { get; }
+
+        /// <summary>
+        ///     Experimental, SQL Server 2016 or later (database compatibility level 130 or higher). When the
+        ///     tag-table fast path is enabled, sends the tag rows as one JSON parameter read with
+        ///     <c>OPENJSON</c> instead of a multi-row <c>INSERT</c>.
+        /// </summary>
+        public bool TagTableQueryableTagsAsJson { get; }
     }
 }

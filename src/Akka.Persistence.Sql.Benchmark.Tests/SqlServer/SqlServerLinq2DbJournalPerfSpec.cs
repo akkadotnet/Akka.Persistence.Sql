@@ -141,6 +141,48 @@ namespace Akka.Persistence.Sql.Benchmark.Tests.SqlServer
         }
     }
 
+    /// <summary>
+    ///     TagTable perf spec with forced event tagging (2 tags per event),
+    ///     <c>tagtable-asqueryable-insert-mode = inline</c> and tag rows sent as one JSON parameter
+    ///     (<c>tagtable-asqueryable-tags-as-json = on</c>).
+    /// </summary>
+    [Collection(nameof(SqlServerPersistenceBenchmark))]
+    public class SqlServerLinq2DbTagTableAsQueryableTagsAsJsonTaggedJournalPerfSpec : BaseSqlServerLinq2DbJournalPerfSpec
+    {
+        public SqlServerLinq2DbTagTableAsQueryableTagsAsJsonTaggedJournalPerfSpec(ITestOutputHelper output, SqlServerContainer fixture)
+            : base(
+                TagMode.TagTable,
+                nameof(SqlServerLinq2DbTagTableAsQueryableTagsAsJsonTaggedJournalPerfSpec),
+                output,
+                fixture,
+                tagTableQueryableInsertMode: TagTableQueryableInsertMode.Inline,
+                forceTagging: true,
+                tagsAsJson: true)
+        {
+        }
+    }
+
+    /// <summary>
+    ///     TagTable perf spec with forced event tagging (2 tags per event),
+    ///     <c>tagtable-asqueryable-insert-mode = parameterized</c> and tag rows sent as one JSON parameter
+    ///     (<c>tagtable-asqueryable-tags-as-json = on</c>).
+    /// </summary>
+    [Collection(nameof(SqlServerPersistenceBenchmark))]
+    public class SqlServerLinq2DbTagTableAsQueryableParameterizedTagsAsJsonTaggedJournalPerfSpec : BaseSqlServerLinq2DbJournalPerfSpec
+    {
+        public SqlServerLinq2DbTagTableAsQueryableParameterizedTagsAsJsonTaggedJournalPerfSpec(ITestOutputHelper output, SqlServerContainer fixture)
+            : base(
+                TagMode.TagTable,
+                nameof(SqlServerLinq2DbTagTableAsQueryableParameterizedTagsAsJsonTaggedJournalPerfSpec),
+                output,
+                fixture,
+                tagTableQueryableInsertMode: TagTableQueryableInsertMode.Parameterized,
+                forceTagging: true,
+                tagsAsJson: true)
+        {
+        }
+    }
+
     public abstract class BaseSqlServerLinq2DbJournalPerfSpec : SqlJournalPerfSpec<SqlServerContainer>
     {
         /// <summary>
@@ -157,9 +199,10 @@ namespace Akka.Persistence.Sql.Benchmark.Tests.SqlServer
             SqlServerContainer fixture,
             TagTableQueryableInsertMode tagTableQueryableInsertMode = TagTableQueryableInsertMode.Off,
             bool forceTagging = false,
-            int payloadSizeBytes = 0)
+            int payloadSizeBytes = 0,
+            bool tagsAsJson = false)
             : base(
-                Configure(fixture, tagMode, tagTableQueryableInsertMode, forceTagging),
+                Configure(fixture, tagMode, tagTableQueryableInsertMode, forceTagging, tagsAsJson),
                 name,
                 output,
                 40,
@@ -172,7 +215,8 @@ namespace Akka.Persistence.Sql.Benchmark.Tests.SqlServer
             SqlServerContainer fixture,
             TagMode tagMode,
             TagTableQueryableInsertMode tagTableQueryableInsertMode = TagTableQueryableInsertMode.Off,
-            bool forceTagging = false)
+            bool forceTagging = false,
+            bool tagsAsJson = false)
         {
             if (!fixture.InitializeDbAsync().Wait(10.Seconds()))
                 throw new Exception("Failed to clean up database in 10 seconds");
@@ -203,6 +247,7 @@ akka.persistence {
             use-clone-connection = true
             auto-initialize = true
             tagtable-asqueryable-insert-mode = "{{tagTableQueryableInsertMode.ToString().ToLowerInvariant()}}"
+            tagtable-asqueryable-tags-as-json = {{(tagsAsJson ? "on" : "off")}}
             default {
                 journal {
                     table-name = testPerfTable

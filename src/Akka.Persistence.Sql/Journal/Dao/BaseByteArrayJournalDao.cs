@@ -10,6 +10,8 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Akka.Actor;
@@ -27,6 +29,10 @@ using LanguageExt;
 using LinqToDB;
 using LinqToDB.Async;
 using LinqToDB.Data;
+using LinqToDB.DataProvider;
+using LinqToDB.DataProvider.SqlServer;
+using LinqToDB.Internal.DataProvider.PostgreSQL;
+using LinqToDB.Internal.DataProvider.SqlServer;
 using static LanguageExt.Prelude;
 
 namespace Akka.Persistence.Sql.Journal.Dao
@@ -38,6 +44,12 @@ namespace Akka.Persistence.Sql.Journal.Dao
         private readonly TagTableQueryableInsertMode _tagTableQueryableInsertMode;
         private static readonly ArrayPool<JournalRow> JournalRowPool = ArrayPool<JournalRow>.Shared;
         private readonly int _journalInsertParametersPerRow;
+        // The experimental tag-insert settings as configured; whether the provider supports them is only known
+        // once a connection exists (see GetProviderTagInsertFeatures).
+        private readonly bool _singleStatementTagInsertRequested;
+        private readonly bool _unnestTagsRequested;
+        private readonly bool _tagsAsJsonRequested;
+        private ProviderTagInsertFeatures? _providerTagInsertFeatures;
         private int _asQueryableInsertMaxParameters;
         protected readonly JournalConfig JournalConfig;
 
@@ -70,6 +82,14 @@ namespace Akka.Persistence.Sql.Journal.Dao
             _journalInsertParametersPerRow = JournalInsertParametersPerRow(
                 _tagTableQueryableInsertMode,
                 JournalConfig.TableConfig.EventJournalTable.UseWriterUuidColumn);
+            _singleStatementTagInsertRequested =
+                _tagTableQueryableInsertMode != TagTableQueryableInsertMode.Off &&
+                JournalConfig.DaoConfig.TagTableQueryableSingleStatement;
+            _unnestTagsRequested =
+                _singleStatementTagInsertRequested && JournalConfig.DaoConfig.TagTableQueryableSingleStatementUnnest;
+            _tagsAsJsonRequested =
+                _tagTableQueryableInsertMode != TagTableQueryableInsertMode.Off &&
+                JournalConfig.DaoConfig.TagTableQueryableTagsAsJson;
 
             // Due to C# rules we have to initialize WriteQueue here
             // Keeping it here vs init function prevents accidental moving of init
@@ -415,7 +435,11 @@ namespace Akka.Persistence.Sql.Journal.Dao
         protected async Task RunFastInsertEventParams(AkkaDataConnection connection, Seq<JournalRow> xs, CancellationToken token)
         {
             var roundTripByteLimit = JournalConfig.DaoConfig.AsQueryableInsertSqlLengthLimit;
-            var maxParameters = GetAsQueryableInsertMaxParameters(connection);
+            var features = GetProviderTagInsertFeatures(connection);
+            // The UNNEST tag arrays are a fixed number of parameters on every command.
+            var maxParameters = Math.Max(
+                1,
+                GetAsQueryableInsertMaxParameters(connection) - (features.UnnestTags ? UnnestTagParameters : 0));
             var parametersPerRow = _journalInsertParametersPerRow;
             // The parameter check below never lets a command hold more rows than this.
             var rowLimit = Math.Min(xs.Length, Math.Max(1, maxParameters / parametersPerRow));
@@ -432,11 +456,14 @@ namespace Akka.Persistence.Sql.Journal.Dao
                     // Each flush is a separate command inside the caller's transaction, so splitting
                     // a large atomic write here still commits or rolls back as a whole.
                     // A single row is always sent, even if it alone exceeds a (misconfigured) tiny limit.
+                    var rowParameters = features.SingleStatement
+                        ? parametersPerRow + journalRow.TagArray.Length * features.TagInsertParametersPerRow
+                        : parametersPerRow;
                     if (currRows > 0 &&
-                        (currParameters + parametersPerRow > maxParameters ||
+                        (currParameters + rowParameters > maxParameters ||
                          journalRow.Message.Length * 2 + currBytes > roundTripByteLimit))
                     {
-                        await FlushFastInsert(connection, insertList, currRows, tagDict, token);
+                        await FlushFastInsert(connection, features, insertList, currRows, currParameters > maxParameters, tagDict, token);
                         tagDict.Clear();
                         currRows = 0;
                         currParameters = 0;
@@ -445,12 +472,12 @@ namespace Akka.Persistence.Sql.Journal.Dao
 
                     tagDict[(journalRow.PersistenceId, journalRow.SequenceNumber)] = journalRow.TagArray;
                     insertList[currRows++] = journalRow;
-                    currParameters += parametersPerRow;
+                    currParameters += rowParameters;
                     currBytes += journalRow.Message.Length * 2 + journalRow.Manifest.Length;
                 }
 
                 if (currRows > 0)
-                    await FlushFastInsert(connection, insertList, currRows, tagDict, token);
+                    await FlushFastInsert(connection, features, insertList, currRows, currParameters > maxParameters, tagDict, token);
             }
             finally
             {
@@ -466,10 +493,17 @@ namespace Akka.Persistence.Sql.Journal.Dao
             }
         }
 
+        /// <param name="overParameterLimit">
+        /// The chunk needs more parameters than one command may hold. Only a chunk of one row can, when that row's
+        /// tags alone exceed the limit in the single-statement <c>VALUES</c> form; it then goes through the
+        /// two-command path, whose tag insert is split by the parameter limit.
+        /// </param>
         private Task FlushFastInsert(
             AkkaDataConnection connection,
+            ProviderTagInsertFeatures features,
             JournalRow[] insertList,
             int count,
+            bool overParameterLimit,
             Dictionary<(string PersistenceId, long SequenceNumber), string[]> tagDict,
             CancellationToken token)
         {
@@ -486,7 +520,208 @@ namespace Akka.Persistence.Sql.Journal.Dao
                     WriterUuid = jr.WriterUuid,
                 }));
 
-            return InsertJournalEntriesWithTags(connection, JournalConfig.DaoConfig, token, tagDict, query);
+            return features.SingleStatement && !overParameterLimit
+                ? InsertJournalEntriesAndTagsInOneStatement(connection, features, insertList, count, query, token)
+                : InsertJournalEntriesWithTags(connection, JournalConfig.DaoConfig, token, tagDict, query);
+        }
+
+        public sealed class TagRowIns
+        {
+            public string PersistenceId { get; set; }
+            public long SequenceNumber { get; set; }
+            public string Tag { get; set; }
+        }
+
+        private static readonly System.Linq.Expressions.Expression<Func<JournalRowIns, JournalRow>> JournalRowWithWriterUuid =
+            input => new JournalRow
+            {
+                PersistenceId = input.PersistenceId,
+                SequenceNumber = input.SequenceNumber,
+                Message = input.Message,
+                Deleted = false,
+                Manifest = input.Manifest,
+                Timestamp = input.Timestamp,
+                Identifier = input.Identifier,
+                WriterUuid = input.WriterUuid,
+            };
+
+        private static readonly System.Linq.Expressions.Expression<Func<JournalRowIns, JournalRow>> JournalRowWithoutWriterUuid =
+            input => new JournalRow
+            {
+                PersistenceId = input.PersistenceId,
+                SequenceNumber = input.SequenceNumber,
+                Message = input.Message,
+                Deleted = false,
+                Manifest = input.Manifest,
+                Timestamp = input.Timestamp,
+                Identifier = input.Identifier,
+            };
+
+        /// <summary>
+        /// PostgreSQL only (<c>tagtable-asqueryable-single-statement</c>): inserts the journal rows and their
+        /// tag rows in one statement, <c>WITH t AS (INSERT INTO journal ... RETURNING ...) INSERT INTO tags
+        /// SELECT ... FROM t JOIN (VALUES ...) ON (persistence_id, sequence_nr)</c>, instead of reading the
+        /// generated orderings back and sending the tags in a second command.
+        /// </summary>
+        private async Task InsertJournalEntriesAndTagsInOneStatement(
+            AkkaDataConnection connection,
+            ProviderTagInsertFeatures features,
+            JournalRow[] insertList,
+            int count,
+            IQueryable<JournalRowIns> journalRows,
+            CancellationToken token)
+        {
+            var setter = JournalConfig.TableConfig.EventJournalTable.UseWriterUuidColumn
+                ? JournalRowWithWriterUuid
+                : JournalRowWithoutWriterUuid;
+
+            var tagCount = 0;
+            for (var i = 0; i < count; i++)
+                tagCount += insertList[i].TagArray.Length;
+
+            if (tagCount == 0)
+            {
+                await journalRows.InsertAsync(connection.GetTable<JournalRow>(), setter, token);
+                return;
+            }
+
+            IQueryable<TagRowIns> tagSource;
+            if (features.UnnestTags)
+            {
+                var pids = new string[tagCount];
+                var seqs = new long[tagCount];
+                var tagValues = new string[tagCount];
+                var n = 0;
+                for (var i = 0; i < count; i++)
+                {
+                    var row = insertList[i];
+                    foreach (var tag in row.TagArray)
+                    {
+                        pids[n] = row.PersistenceId;
+                        seqs[n] = row.SequenceNumber;
+                        tagValues[n++] = tag;
+                    }
+                }
+
+                tagSource = connection.FromSql<TagRowIns>(
+                    $"SELECT * FROM UNNEST({pids}, {seqs}, {tagValues}) AS u(\"PersistenceId\", \"SequenceNumber\", \"Tag\")");
+            }
+            else
+            {
+                var tagRows = new List<TagRowIns>(tagCount);
+                for (var i = 0; i < count; i++)
+                {
+                    var row = insertList[i];
+                    foreach (var tag in row.TagArray)
+                        tagRows.Add(new TagRowIns { PersistenceId = row.PersistenceId, SequenceNumber = row.SequenceNumber, Tag = tag });
+                }
+
+                tagSource = BuildTagAsQueryable(connection, tagRows);
+            }
+
+            var inserted = journalRows
+                .InsertWithOutputQuery(connection.GetTable<JournalRow>(), setter)
+                .Select(static r => new { r.Ordering, r.PersistenceId, r.SequenceNumber });
+
+            var tags =
+                from e in inserted
+                join t in tagSource
+                    on new { e.PersistenceId, e.SequenceNumber } equals new { t.PersistenceId, t.SequenceNumber }
+                select new { e.Ordering, e.PersistenceId, e.SequenceNumber, t.Tag };
+
+            await tags.InsertAsync(
+                connection.GetTable<JournalTagRow>(),
+                static x => new JournalTagRow
+                {
+                    OrderingId = x.Ordering,
+                    PersistenceId = x.PersistenceId,
+                    SequenceNumber = x.SequenceNumber,
+                    TagValue = x.Tag,
+                },
+                token);
+        }
+
+        private IQueryable<TagRowIns> BuildTagAsQueryable(AkkaDataConnection connection, IEnumerable<TagRowIns> rows)
+            => _tagTableQueryableInsertMode switch
+            {
+                TagTableQueryableInsertMode.Parameterized =>
+                    connection.AsQueryable(rows, static b => b.Parameterize()),
+
+                // Same rule as the journal rows: strings stay parameters, the sequence number is inlined.
+                _ =>
+                    connection.AsQueryable(
+                        rows,
+                        static b => b.Inline().Except(
+                            a => a.PersistenceId,
+                            a => a.Tag)),
+            };
+
+        /// <summary>
+        /// Number of SQL parameters per tag row in the single-statement insert (see <see cref="BuildTagAsQueryable"/>).
+        /// </summary>
+        internal static int TagInsertParametersPerRow(TagTableQueryableInsertMode mode)
+            => mode == TagTableQueryableInsertMode.Inline ? 2 : 3;
+
+        /// <summary>
+        /// Number of SQL parameters of the UNNEST tag source (persistence ids, sequence numbers, tags),
+        /// whatever the number of tag rows.
+        /// </summary>
+        internal const int UnnestTagParameters = 3;
+
+        /// <summary>
+        /// Which experimental tag-insert settings apply, decided from the connection's provider rather than the
+        /// HOCON <c>provider-name</c>, because <see cref="JournalConfig.WithDataOptions"/> can select another
+        /// provider. Resolved on first use, like <see cref="GetAsQueryableInsertMaxParameters"/>.
+        /// </summary>
+        private ProviderTagInsertFeatures GetProviderTagInsertFeatures(AkkaDataConnection connection)
+            => _providerTagInsertFeatures ??= ResolveProviderTagInsertFeatures(connection.DataProvider);
+
+        private ProviderTagInsertFeatures ResolveProviderTagInsertFeatures(IDataProvider provider)
+        {
+            // Only PostgreSQL accepts INSERT ... RETURNING inside a CTE (InsertWithOutputQuery).
+            var singleStatement = _singleStatementTagInsertRequested && provider is PostgreSQLDataProvider;
+            // OPENJSON needs SQL Server 2016 (the database's compatibility level is not checked).
+            var tagsAsJson = _tagsAsJsonRequested &&
+                             provider is SqlServerDataProvider { Version: >= SqlServerVersion.v2016 };
+
+            if (_singleStatementTagInsertRequested && !singleStatement)
+                Logger.Warning(
+                    "tagtable-asqueryable-single-statement is on but the provider is {0}; it only applies to PostgreSQL and is ignored.",
+                    provider.Name);
+            if (_tagsAsJsonRequested && !tagsAsJson)
+                Logger.Warning(
+                    "tagtable-asqueryable-tags-as-json is on but the provider is {0}; it only applies to SQL Server 2016 or later and is ignored.",
+                    provider.Name);
+
+            var unnest = singleStatement && _unnestTagsRequested;
+            return new ProviderTagInsertFeatures(
+                singleStatement,
+                unnest,
+                unnest ? 0 : TagInsertParametersPerRow(_tagTableQueryableInsertMode),
+                tagsAsJson);
+        }
+
+        private sealed class ProviderTagInsertFeatures
+        {
+            public ProviderTagInsertFeatures(bool singleStatement, bool unnestTags, int tagInsertParametersPerRow, bool tagsAsJson)
+            {
+                SingleStatement = singleStatement;
+                UnnestTags = unnestTags;
+                TagInsertParametersPerRow = tagInsertParametersPerRow;
+                TagsAsJson = tagsAsJson;
+            }
+
+            /// <summary><c>tagtable-asqueryable-single-statement</c> applies (PostgreSQL).</summary>
+            public bool SingleStatement { get; }
+
+            /// <summary><c>tagtable-asqueryable-single-statement-unnest</c> applies.</summary>
+            public bool UnnestTags { get; }
+
+            /// <summary>Parameters per tag row in the single-statement command; 0 with UNNEST.</summary>
+            public int TagInsertParametersPerRow { get; }
+
+            /// <summary><c>tagtable-asqueryable-tags-as-json</c> applies (SQL Server 2016+).</summary>
+            public bool TagsAsJson { get; }
         }
 
         /// <summary>
@@ -608,6 +843,12 @@ namespace Akka.Persistence.Sql.Journal.Dao
                     return Enumerable.Empty<JournalTagRow>();
             });
 
+            if (GetProviderTagInsertFeatures(connection).TagsAsJson)
+            {
+                await InsertTagsAsJson(connection, tagsToInsert, token);
+                return;
+            }
+
             await connection.GetTable<JournalTagRow>()
                 .BulkCopyAsync(
                     new BulkCopyOptions()
@@ -617,6 +858,64 @@ namespace Akka.Persistence.Sql.Journal.Dao
                         .WithMaxBatchSize(journalConfigDaoConfig.DbRoundTripTagBatchSize),
                     tagsToInsert,
                     token);
+        }
+
+        /// <summary>
+        /// SQL Server only (<c>tagtable-asqueryable-tags-as-json</c>): inserts the tag rows from a single JSON
+        /// parameter, so the command text does not depend on the tag values or on how many there are.
+        /// </summary>
+        private static async Task InsertTagsAsJson(
+            AkkaDataConnection connection,
+            IEnumerable<JournalTagRow> tags,
+            CancellationToken token)
+        {
+            var buffer = new ArrayBufferWriter<byte>(4096);
+            var any = false;
+            using (var json = new Utf8JsonWriter(buffer))
+            {
+                json.WriteStartArray();
+                foreach (var tag in tags)
+                {
+                    any = true;
+                    json.WriteStartObject();
+                    json.WriteNumber("o", tag.OrderingId);
+                    json.WriteString("p", tag.PersistenceId);
+                    json.WriteNumber("s", tag.SequenceNumber);
+                    json.WriteString("t", tag.TagValue);
+                    json.WriteEndObject();
+                }
+
+                json.WriteEndArray();
+            }
+
+            if (!any)
+                return;
+
+            var payload = new DataParameter("tags", Encoding.UTF8.GetString(buffer.WrittenSpan), DataType.NVarChar);
+
+            // OPENJSON returns NULL for a value longer than its column, so the string columns are wider than
+            // the table's: an over-long tag then fails with the usual truncation error.
+            await connection
+                .FromSql<TagRowJson>(
+                    $"SELECT * FROM OPENJSON({payload}) WITH (OrderingId bigint '$.o', PersistenceId nvarchar(4000) '$.p', SequenceNumber bigint '$.s', Tag nvarchar(4000) '$.t')")
+                .InsertAsync(
+                    connection.GetTable<JournalTagRow>(),
+                    static x => new JournalTagRow
+                    {
+                        OrderingId = x.OrderingId,
+                        PersistenceId = x.PersistenceId,
+                        SequenceNumber = x.SequenceNumber,
+                        TagValue = x.Tag,
+                    },
+                    token);
+        }
+
+        public sealed class TagRowJson
+        {
+            public long OrderingId { get; set; }
+            public string PersistenceId { get; set; }
+            public long SequenceNumber { get; set; }
+            public string Tag { get; set; }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

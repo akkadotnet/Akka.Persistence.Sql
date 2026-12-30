@@ -22,6 +22,8 @@ public class SqlServerTagTableFastInsertSpec : TagTableFastInsertSpecBase
     // LinqToDB SqlServerBulkCopy.MaxParameters (SQL Server allows 2100; the ADO provider uses one)
     protected override int ProviderMaxParameters => 2099;
 
+    protected override bool SupportsTagsAsJson => true;
+
     protected override string ProviderName => _fixture.ProviderName;
 
     // Each fixture uses its own table names, so the shared container database is fine.
