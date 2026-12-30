@@ -27,7 +27,11 @@ var readJournal = PersistenceQuery.Get(system)
 | `AllEvents(offset)` | `IAllEventsQuery` | never (live) |
 | `CurrentAllEvents(offset)` | `ICurrentAllEventsQuery` | after the stored events |
 
-The live queries poll the database, they are not pushed. The `Current*` queries read up to the highest `ordering` in the journal at the time the query starts and then complete. Events written after that are not included.
+Live queries poll the database. The current queries have different completion rules.
+
+- `CurrentAllEvents` and `CurrentEventsByTag` read the journal's maximum `ordering` when the stream starts and use it to decide when to stop polling. A batch can include events beyond that ordering if concurrent writes become visible before the batch is read.
+- `CurrentEventsByPersistenceId` reads batches within the requested sequence number range. It stops when it reaches `toSequenceNr` or reads a batch smaller than `max-buffer-size`.
+- `CurrentPersistenceIds` reads the distinct persistence IDs in one database query and completes.
 
 ## Offsets
 
@@ -45,9 +49,9 @@ Any other offset type is treated as `NoOffset`.
 
 ## Ordering and gaps
 
-Within a query, events are emitted in `ordering` order.
+All-events and by-tag queries emit events in `ordering` order. Queries for a single persistence ID emit events in sequence number order.
 
-`ordering` values can be committed out of order: a transaction that got ordering 11 may commit before the one that got 10. A query that has already emitted 11 would then never see 10. To avoid that, the journal sequence actor only lets queries read up to the highest `ordering` that has no gaps below it. When it finds a gap, it waits for it to be filled. If the gap is still there after `journal-sequence-retrieval.max-tries` checks, spaced `journal-sequence-retrieval.query-delay` apart (10 × 1s by default), the gap is treated as permanent and the query moves past it.
+`ordering` values can be committed out of order. A transaction that received ordering 11 may commit before one that received 10. An all-events or by-tag query that has already emitted 11 would then miss 10. The journal sequence actor limits those queries to the highest `ordering` it considers safe to read. When it finds a gap, it waits for the missing values. If the gap remains after `journal-sequence-retrieval.max-tries` checks spaced `journal-sequence-retrieval.query-delay` apart (10 × 1s by default), the actor treats the gap as permanent and lets queries move past it.
 
 This means:
 
@@ -64,7 +68,7 @@ Events go through the read-side event adapters of the write journal named in `wr
 
 ## Polling and latency
 
-Live queries fetch up to `max-buffer-size` events per round trip. After a batch smaller than that, they wait `refresh-interval` before polling again. The highest readable `ordering` is refreshed separately every `journal-sequence-retrieval.query-delay`, so the delay before a new event is emitted depends on both settings. Lowering only `refresh-interval` doesn't reduce it.
+Live event queries wait `refresh-interval` before polling again after a batch smaller than `max-buffer-size`. For all-events and by-tag queries, the sequence actor checks for changes to the highest readable `ordering` separately using `journal-sequence-retrieval.query-delay`. Both settings affect how soon those queries can emit new events.
 
 ```hocon
 akka.persistence.query.journal.sql {
