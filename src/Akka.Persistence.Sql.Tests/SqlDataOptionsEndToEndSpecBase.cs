@@ -20,7 +20,6 @@ using Akka.Streams.TestKit;
 using Akka.TestKit;
 using Akka.TestKit.Xunit;
 using Akka.TestKit.Xunit.Internals;
-using FluentAssertions;
 using LanguageExt.UnitsOfMeasure;
 using LinqToDB;
 using Xunit;
@@ -117,7 +116,7 @@ akka.test.single-expect-default = 10s
         [Fact]
         public async Task Should_Start_ActorSystem_wth_Sql_Persistence()
         {
-            var timeout = 3.Seconds();
+            var timeout = TimeSpan.FromSeconds(3);
 
             // act
             _persistenceActor.Tell(1);
@@ -128,27 +127,27 @@ akka.test.single-expect-default = 10s
             var snapshot = await _persistenceActor.Ask<int[]>(GetAll, timeout);
 
             // assert
-            snapshot.Should().BeEquivalentTo(new[] { 1, 2 });
+            Assert.Equivalent(new[] { 1, 2 }, snapshot, strict: true);
 
             // kill + recreate actor with same PersistentId
             await _persistenceActor.GracefulStop(timeout);
             var myPersistentActor2 = Sys.ActorOf(Props.Create(() => new MyPersistenceActor(PId)), "persistence-actor-2");
 
             var snapshot2 = await myPersistentActor2.Ask<int[]>(GetAll, timeout);
-            snapshot2.Should().BeEquivalentTo(new[] { 1, 2 });
+            Assert.Equivalent(new[] { 1, 2 }, snapshot2, strict: true);
 
             // validate configs
             var config = Sys.Settings.Config;
             
             var journalConfig = config.GetConfig("akka.persistence.journal");
-            journalConfig.GetString("plugin").Should().Be("akka.persistence.journal.sql");
-            journalConfig.GetString("sql.connection-string").Should().Be(string.Empty);
-            journalConfig.GetString("sql.provider-name").Should().Be(string.Empty);
+            Assert.Equal("akka.persistence.journal.sql", journalConfig.GetString("plugin"));
+            Assert.Equal(string.Empty, journalConfig.GetString("sql.connection-string"));
+            Assert.Equal(string.Empty, journalConfig.GetString("sql.provider-name"));
             
             var snapshotConfig = config.GetConfig("akka.persistence.snapshot-store");
-            snapshotConfig.GetString("plugin").Should().Be("akka.persistence.snapshot-store.sql");
-            snapshotConfig.GetString("sql.connection-string").Should().Be(string.Empty);
-            snapshotConfig.GetString("sql.provider-name").Should().Be(string.Empty);
+            Assert.Equal("akka.persistence.snapshot-store.sql", snapshotConfig.GetString("plugin"));
+            Assert.Equal(string.Empty, snapshotConfig.GetString("sql.connection-string"));
+            Assert.Equal(string.Empty, snapshotConfig.GetString("sql.provider-name"));
 
             // validate that query is working
             var readJournal = Sys.ReadJournalFor<SqlReadJournal>("akka.persistence.query.journal.sql");

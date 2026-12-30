@@ -20,10 +20,7 @@ using Akka.Streams;
 using Akka.Streams.Dsl;
 using Akka.TestKit;
 using Akka.Util;
-using FluentAssertions;
-using FluentAssertions.Extensions;
 using Xunit;
-using static FluentAssertions.FluentActions;
 
 namespace Akka.Persistence.Sql.Tests.Query;
 
@@ -42,10 +39,10 @@ public class QueryCancellationCompatibilitySpecs : Akka.TestKit.Xunit.TestKit
 
         var messages = await dao.MessagesWithBatch("custom", 0, 3, 2, Option<(TimeSpan, IScheduler)>.None)
             .RunWith(Sink.Seq<Try<ReplayCompletion>>(), Sys.Materializer())
-            .WaitAsync(3.Seconds());
+            .WaitAsync(TimeSpan.FromSeconds(3));
 
-        messages.Select(message => message.Get().Representation.SequenceNr).Should().Equal(1, 2, 3);
-        dao.Calls.Should().Equal(("custom", 1L, 3L, 2L), ("custom", 3L, 3L, 2L));
+        Assert.Equal(new[] { 1L, 2L, 3L }, messages.Select(message => message.Get().Representation.SequenceNr));
+        Assert.Equal(new[] { ("custom", 1L, 3L, 2L), ("custom", 3L, 3L, 2L) }, dao.Calls);
     }
 
     [Fact]
@@ -63,12 +60,12 @@ public class QueryCancellationCompatibilitySpecs : Akka.TestKit.Xunit.TestKit
             .ViaMaterialized(KillSwitches.Single<Try<ReplayCompletion>>(), Keep.Right)
             .ToMaterialized(Sink.Ignore<Try<ReplayCompletion>>(), Keep.Both)
             .Run(Sys.Materializer());
-        var innerCompletion = await materialized.Task.WaitAsync(3.Seconds());
+        var innerCompletion = await materialized.Task.WaitAsync(TimeSpan.FromSeconds(3));
 
         killSwitch.Shutdown();
-        await completion.WaitAsync(3.Seconds());
-        await innerCompletion.WaitAsync(3.Seconds());
-        dao.Calls.Should().ContainSingle();
+        await completion.WaitAsync(TimeSpan.FromSeconds(3));
+        await innerCompletion.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Single(dao.Calls);
     }
 
     [Fact]
@@ -81,31 +78,31 @@ public class QueryCancellationCompatibilitySpecs : Akka.TestKit.Xunit.TestKit
                 ? Source.Empty<Try<ReplayCompletion>>()
                 : Source.Single(Replay(id, 1))));
         var completion = dao.MessagesWithBatch("custom", 0, 1, 2,
-                Option<(TimeSpan, IScheduler)>.Create((1.Hours(), scheduler)))
+                Option<(TimeSpan, IScheduler)>.Create((TimeSpan.FromHours(1), scheduler)))
             .RunWith(Sink.Seq<Try<ReplayCompletion>>(), Sys.Materializer());
 
         // Advancing the supplied scheduler must finish a one-hour refresh without waiting real time.
         await AwaitAssertAsync(() =>
         {
-            scheduler.Advance(1.Hours());
-            completion.IsCompleted.Should().BeTrue();
-        }, 3.Seconds());
+            scheduler.Advance(TimeSpan.FromHours(1));
+            Assert.True(completion.IsCompleted);
+        }, TimeSpan.FromSeconds(3));
         var messages = await completion;
-        messages.Single().Get().Representation.SequenceNr.Should().Be(1);
-        dao.Calls.Should().HaveCount(2);
+        Assert.Equal(1, messages.Single().Get().Representation.SequenceNr);
+        Assert.Equal(2, dao.Calls.Count);
     }
 
     [Fact]
     public async Task RefreshDelayShouldCompleteWhenSuppliedSchedulerAdvances()
     {
         var scheduler = new TestScheduler(Sys.Settings.Config, Log);
-        var delay = QueryDelay.WaitAsync(1.Hours(), scheduler, CancellationToken.None);
+        var delay = QueryDelay.WaitAsync(TimeSpan.FromHours(1), scheduler, CancellationToken.None);
 
-        delay.IsCompleted.Should().BeFalse();
-        scheduler.Advance(59.Minutes());
-        delay.IsCompleted.Should().BeFalse();
-        scheduler.Advance(1.Minutes());
-        await delay.WaitAsync(3.Seconds());
+        Assert.False(delay.IsCompleted);
+        scheduler.Advance(TimeSpan.FromMinutes(59));
+        Assert.False(delay.IsCompleted);
+        scheduler.Advance(TimeSpan.FromMinutes(1));
+        await delay.WaitAsync(TimeSpan.FromSeconds(3));
     }
 
     [Fact]
@@ -113,12 +110,12 @@ public class QueryCancellationCompatibilitySpecs : Akka.TestKit.Xunit.TestKit
     {
         var scheduler = new TestScheduler(Sys.Settings.Config, Log);
         using var cancellation = new CancellationTokenSource();
-        var delay = QueryDelay.WaitAsync(1.Hours(), scheduler, cancellation.Token);
+        var delay = QueryDelay.WaitAsync(TimeSpan.FromHours(1), scheduler, cancellation.Token);
 
         cancellation.Cancel();
-        await Awaiting(() => delay.WaitAsync(3.Seconds())).Should().ThrowAsync<OperationCanceledException>();
-        scheduler.Advance(2.Hours());
-        delay.IsCanceled.Should().BeTrue();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => delay.WaitAsync(TimeSpan.FromSeconds(3)));
+        scheduler.Advance(TimeSpan.FromHours(2));
+        Assert.True(delay.IsCanceled);
     }
 
     [Fact]
@@ -128,8 +125,7 @@ public class QueryCancellationCompatibilitySpecs : Akka.TestKit.Xunit.TestKit
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
 
-        await Awaiting(() => QueryDelay.WaitAsync(1.Hours(), scheduler, cancellation.Token))
-            .Should().ThrowAsync<OperationCanceledException>();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => QueryDelay.WaitAsync(TimeSpan.FromHours(1), scheduler, cancellation.Token));
     }
 
     private CustomJournalDao CreateDao(Func<string, long, long, long, Task<Source<Try<ReplayCompletion>, NotUsed>>> messages)

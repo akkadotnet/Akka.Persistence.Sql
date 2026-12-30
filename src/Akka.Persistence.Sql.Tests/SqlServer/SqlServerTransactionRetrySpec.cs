@@ -21,7 +21,6 @@ using Akka.Persistence.Sql.Journal.Dao;
 using Akka.Persistence.Sql.Journal.Types;
 using Akka.Persistence.Sql.Tests.Common.Containers;
 using Akka.Streams;
-using FluentAssertions;
 using LinqToDB;
 using LinqToDB.Async;
 using LinqToDB.Data.RetryPolicy;
@@ -66,7 +65,7 @@ public sealed class SqlServerTransactionRetrySpec
                 return Task.CompletedTask;
             });
 
-        handlerPolicy.Should().BeSameAs(retryPolicy);
+        Assert.Same(retryPolicy, handlerPolicy);
     }
 
     [Fact]
@@ -84,8 +83,8 @@ public sealed class SqlServerTransactionRetrySpec
                 throw new TimeoutException("The public callback must not become implicitly replayable.");
             });
 
-        await action.Should().ThrowAsync<TimeoutException>();
-        invocationCount.Should().Be(1);
+        await Assert.ThrowsAnyAsync<TimeoutException>(action);
+        Assert.Equal(1, invocationCount);
     }
 
     [Fact]
@@ -101,13 +100,12 @@ public sealed class SqlServerTransactionRetrySpec
             (connection, _) =>
             {
                 connections.Add(connection);
-                connection.DetachRetryPolicy().Should().BeNull(
-                    "command retry must be outside the transaction it may replace");
+                Assert.Null(connection.DetachRetryPolicy());
                 return Task.CompletedTask;
             });
 
-        retryPolicy.VoidAsyncAttempts.Should().Be(2);
-        connections.Distinct(ReferenceEqualityComparer.Instance).Should().HaveCount(2);
+        Assert.Equal(2, retryPolicy.VoidAsyncAttempts);
+        Assert.Equal(2, connections.Distinct(ReferenceEqualityComparer.Instance).Count());
     }
 
     [Fact]
@@ -131,11 +129,10 @@ public sealed class SqlServerTransactionRetrySpec
                 return Task.CompletedTask;
             });
 
-        retryPolicy.VoidAsyncAttempts.Should().Be(2);
-        retryPolicy.FirstException.Should().BeOfType<RetryableTestException>();
-        retryPolicy.FirstException!.Data.Values
-            .Cast<object>()
-            .Should().ContainSingle(value => value is ConnectionCleanupTestException);
+        Assert.Equal(2, retryPolicy.VoidAsyncAttempts);
+        Assert.IsType<RetryableTestException>(retryPolicy.FirstException);
+        Assert.Single(retryPolicy.FirstException!.Data.Values.Cast<object>(),
+            value => value is ConnectionCleanupTestException);
     }
 
     [Fact]
@@ -180,15 +177,15 @@ public sealed class SqlServerTransactionRetrySpec
                 Execute(1, 2),
                 Execute(2, 1));
 
-            invocationCount.Should().Be(3, "the deadlock victim should rerun the complete transaction handler once");
-            connections.Distinct(ReferenceEqualityComparer.Instance).Should().HaveCount(3);
+            Assert.Equal(3, invocationCount);
+            Assert.Equal(3, connections.Distinct(ReferenceEqualityComparer.Instance).Count());
         }
 
         await using var verificationConnection = factory.GetConnection();
         var rows = await verificationConnection.GetTable<DeadlockRow>()
             .OrderBy(row => row.Id)
             .ToArrayAsync();
-        rows.Select(row => row.Value).Should().Equal(StressIterations * 2, StressIterations * 2);
+        Assert.Equal(new[] { StressIterations * 2, StressIterations * 2 }, rows.Select(row => row.Value));
     }
 
     [Fact]
@@ -243,23 +240,23 @@ public sealed class SqlServerTransactionRetrySpec
                 .ThenBy(row => row.SequenceNumber)
                 .ToArrayAsync();
 
-            remainingRows.Should().HaveCount(StressIterations * 2)
-                .And.OnlyContain(row => row.SequenceNumber == 2 && row.Deleted);
+            Assert.Equal(StressIterations * 2, remainingRows.Length);
+            Assert.All(remainingRows, row => Assert.True(row.SequenceNumber == 2 && row.Deleted));
 
             var metadataRows = await verificationConnection.GetTable<JournalMetaData>()
                 .OrderBy(row => row.PersistenceId)
                 .ToArrayAsync();
 
-            metadataRows.Should().HaveCount(StressIterations * 2)
-                .And.OnlyContain(row => row.SequenceNumber == 2);
+            Assert.Equal(StressIterations * 2, metadataRows.Length);
+            Assert.All(metadataRows, row => Assert.Equal(2, row.SequenceNumber));
 
             var tagRows = await verificationConnection.GetTable<JournalTagRow>()
                 .OrderBy(row => row.PersistenceId)
                 .ThenBy(row => row.SequenceNumber)
                 .ToArrayAsync();
 
-            tagRows.Should().HaveCount(StressIterations * 2)
-                .And.OnlyContain(row => row.SequenceNumber == 2);
+            Assert.Equal(StressIterations * 2, tagRows.Length);
+            Assert.All(tagRows, row => Assert.Equal(2, row.SequenceNumber));
         }
         finally
         {
@@ -298,24 +295,23 @@ public sealed class SqlServerTransactionRetrySpec
 
             await retryDao.Delete(persistenceId, 2, CancellationToken.None);
 
-            retryPolicy.VoidAsyncAttempts.Should().Be(2,
-                "the adversarial policy deliberately executes the complete transaction twice");
+            Assert.Equal(2, retryPolicy.VoidAsyncAttempts);
 
             await using var verificationConnection = baseFactory.GetConnection();
             var remainingRows = await verificationConnection.GetTable<JournalRow>()
                 .Where(row => row.PersistenceId == persistenceId)
                 .ToArrayAsync();
-            remainingRows.Should().ContainSingle(row => row.SequenceNumber == 2 && row.Deleted);
+            Assert.Single(remainingRows, row => row.SequenceNumber == 2 && row.Deleted);
 
             var metadataRows = await verificationConnection.GetTable<JournalMetaData>()
                 .Where(row => row.PersistenceId == persistenceId)
                 .ToArrayAsync();
-            metadataRows.Should().ContainSingle(row => row.SequenceNumber == 2);
+            Assert.Single(metadataRows, row => row.SequenceNumber == 2);
 
             var tagRows = await verificationConnection.GetTable<JournalTagRow>()
                 .Where(row => row.PersistenceId == persistenceId)
                 .ToArrayAsync();
-            tagRows.Should().ContainSingle(row => row.SequenceNumber == 2);
+            Assert.Single(tagRows, row => row.SequenceNumber == 2);
         }
         finally
         {

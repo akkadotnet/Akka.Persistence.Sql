@@ -7,7 +7,6 @@
 using System;
 using Akka.Persistence.Sql.Tests.Common.Containers;
 using Akka.Persistence.TCK.Journal;
-using FluentAssertions.Extensions;
 using LinqToDB;
 using Xunit;
 #if !DEBUG
@@ -25,7 +24,7 @@ namespace Akka.Persistence.Sql.Tests.SqlServer
         public SqlServerJournalCustomConfigSpec(ITestOutputHelper output, SqlServerContainer fixture)
             : base(Configuration(fixture), nameof(SqlServerJournalCustomConfigSpec), output)
         {
-            if (!fixture.InitializeDbAsync().Wait(10.Seconds()))
+            if (!fixture.InitializeDbAsync().Wait(TimeSpan.FromSeconds(10)))
                 throw new Exception("Failed to clean up database in 10 seconds");
             Initialize();
         }

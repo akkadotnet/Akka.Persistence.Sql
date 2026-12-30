@@ -23,8 +23,6 @@ using Akka.Streams.TestKit;
 using Akka.TestKit;
 using Akka.TestKit.Xunit;
 using Akka.TestKit.Xunit.Internals;
-using FluentAssertions;
-using FluentAssertions.Extensions;
 using LinqToDB.Data;
 using Xunit;
 
@@ -165,33 +163,33 @@ namespace Akka.Persistence.Sql.Tests
 
                 // Persist events - some with tags, some without
                 actor1.Tell(new PersistEvent("plain event 1"));
-                await testKit.ExpectMsgAsync<string>(s => s == "ACK", 5.Seconds());
+                await testKit.ExpectMsgAsync<string>(s => s == "ACK", TimeSpan.FromSeconds(5));
 
                 actor1.Tell(new PersistEvent("a green apple")); // Will be tagged with "green" and "apple"
-                await testKit.ExpectMsgAsync<string>(s => s == "ACK", 5.Seconds());
+                await testKit.ExpectMsgAsync<string>(s => s == "ACK", TimeSpan.FromSeconds(5));
 
                 actor1.Tell(new PersistEvent("a blue banana")); // Will be tagged with "blue" and "banana"
-                await testKit.ExpectMsgAsync<string>(s => s == "ACK", 5.Seconds());
+                await testKit.ExpectMsgAsync<string>(s => s == "ACK", TimeSpan.FromSeconds(5));
 
                 actor1.Tell(new PersistEvent("plain event 2"));
-                await testKit.ExpectMsgAsync<string>(s => s == "ACK", 5.Seconds());
+                await testKit.ExpectMsgAsync<string>(s => s == "ACK", TimeSpan.FromSeconds(5));
                 // This triggers a snapshot (every 4 events)
-                await testKit.ExpectMsgAsync<string>(s => s == "SNAPSHOT_ACK", 5.Seconds());
+                await testKit.ExpectMsgAsync<string>(s => s == "SNAPSHOT_ACK", TimeSpan.FromSeconds(5));
 
                 Output.WriteLine("Events persisted, verifying state");
 
                 // Step 4: Verify current state
-                var state1 = await actor1.Ask<IReadOnlyList<string>>(new GetState(), 5.Seconds());
-                state1.Count.Should().Be(4);
-                state1[0].Should().Be("plain event 1");
-                state1[1].Should().Be("a green apple");
-                state1[2].Should().Be("a blue banana");
-                state1[3].Should().Be("plain event 2");
+                var state1 = await actor1.Ask<IReadOnlyList<string>>(new GetState(), TimeSpan.FromSeconds(5));
+                Assert.Equal(4, state1.Count);
+                Assert.Equal("plain event 1", state1[0]);
+                Assert.Equal("a green apple", state1[1]);
+                Assert.Equal("a blue banana", state1[2]);
+                Assert.Equal("plain event 2", state1[3]);
 
                 Output.WriteLine("State verified, killing actor");
 
                 // Step 5: Kill the actor
-                await actor1.GracefulStop(5.Seconds());
+                await actor1.GracefulStop(TimeSpan.FromSeconds(5));
 
                 Output.WriteLine("Actor killed, recreating to test recovery");
 
@@ -199,9 +197,9 @@ namespace Akka.Persistence.Sql.Tests
                 var actor2 = sys.ActorOf(Props.Create(() => new TaggedPersistentActor(persistenceId)), "actor-2");
 
                 // Step 7: Verify recovery (stashing handles message delivery during recovery)
-                var state2 = await actor2.Ask<IReadOnlyList<string>>(new GetState(), 5.Seconds());
-                state2.Count.Should().Be(4, "Actor should have recovered all 4 events");
-                state2.Should().BeEquivalentTo(state1, "Recovered state should match original");
+                var state2 = await actor2.Ask<IReadOnlyList<string>>(new GetState(), TimeSpan.FromSeconds(5));
+                Assert.Equal(4, state2.Count);
+                Assert.Equivalent(state1, state2, strict: true);
 
                 Output.WriteLine("Recovery verified successfully");
 
@@ -212,8 +210,8 @@ namespace Akka.Persistence.Sql.Tests
                 var greenSource = readJournal.CurrentEventsByTag("green", Offset.NoOffset());
                 var greenProbe = greenSource.RunWith(testKit.SinkProbe<EventEnvelope>(), sys.Materializer());
                 greenProbe.Request(10);
-                var greenEvent = await greenProbe.ExpectNextAsync(5.Seconds());
-                greenEvent.Event.Should().Be("a green apple");
+                var greenEvent = await greenProbe.ExpectNextAsync(TimeSpan.FromSeconds(5));
+                Assert.Equal("a green apple", greenEvent.Event);
                 await greenProbe.ExpectCompleteAsync();
 
                 Output.WriteLine("Tag query for 'green' successful");
@@ -222,8 +220,8 @@ namespace Akka.Persistence.Sql.Tests
                 var blueSource = readJournal.CurrentEventsByTag("blue", Offset.NoOffset());
                 var blueProbe = blueSource.RunWith(testKit.SinkProbe<EventEnvelope>(), sys.Materializer());
                 blueProbe.Request(10);
-                var blueEvent = await blueProbe.ExpectNextAsync(5.Seconds());
-                blueEvent.Event.Should().Be("a blue banana");
+                var blueEvent = await blueProbe.ExpectNextAsync(TimeSpan.FromSeconds(5));
+                Assert.Equal("a blue banana", blueEvent.Event);
                 await blueProbe.ExpectCompleteAsync();
 
                 Output.WriteLine("Tag query for 'blue' successful");
@@ -233,28 +231,28 @@ namespace Akka.Persistence.Sql.Tests
                 var allProbe = allSource.RunWith(testKit.SinkProbe<EventEnvelope>(), sys.Materializer());
                 allProbe.Request(10);
 
-                var evt1 = await allProbe.ExpectNextAsync(5.Seconds());
-                evt1.Event.Should().Be("plain event 1");
-                evt1.SequenceNr.Should().Be(1);
+                var evt1 = await allProbe.ExpectNextAsync(TimeSpan.FromSeconds(5));
+                Assert.Equal("plain event 1", evt1.Event);
+                Assert.Equal(1, evt1.SequenceNr);
 
-                var evt2 = await allProbe.ExpectNextAsync(5.Seconds());
-                evt2.Event.Should().Be("a green apple");
-                evt2.SequenceNr.Should().Be(2);
+                var evt2 = await allProbe.ExpectNextAsync(TimeSpan.FromSeconds(5));
+                Assert.Equal("a green apple", evt2.Event);
+                Assert.Equal(2, evt2.SequenceNr);
 
-                var evt3 = await allProbe.ExpectNextAsync(5.Seconds());
-                evt3.Event.Should().Be("a blue banana");
-                evt3.SequenceNr.Should().Be(3);
+                var evt3 = await allProbe.ExpectNextAsync(TimeSpan.FromSeconds(5));
+                Assert.Equal("a blue banana", evt3.Event);
+                Assert.Equal(3, evt3.SequenceNr);
 
-                var evt4 = await allProbe.ExpectNextAsync(5.Seconds());
-                evt4.Event.Should().Be("plain event 2");
-                evt4.SequenceNr.Should().Be(4);
+                var evt4 = await allProbe.ExpectNextAsync(TimeSpan.FromSeconds(5));
+                Assert.Equal("plain event 2", evt4.Event);
+                Assert.Equal(4, evt4.SequenceNr);
 
                 await allProbe.ExpectCompleteAsync();
 
                 Output.WriteLine("All events query successful");
 
                 // Clean up actor2
-                await actor2.GracefulStop(5.Seconds());
+                await actor2.GracefulStop(TimeSpan.FromSeconds(5));
             }
             finally
             {

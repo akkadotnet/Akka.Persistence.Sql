@@ -8,11 +8,11 @@ using System;
 using System.Data.SQLite;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Linq;
 using Akka.Actor;
 using Akka.Configuration;
 using Akka.Persistence.Sql.Tests.Common.Containers;
 using Akka.Serialization.V2;
-using FluentAssertions;
 using Xunit;
 
 #nullable enable
@@ -60,11 +60,11 @@ namespace Akka.Persistence.Sql.Tests.Sqlite
             try
             {
                 var actor = sys1.ActorOf(Props.Create(() => new SumActor(PersistenceId)));
-                (await actor.Ask<int>(new Add(1), timeout)).Should().Be(1);
-                (await actor.Ask<int>(new Add(2), timeout)).Should().Be(3);
-                (await actor.Ask<int>(new Add(3), timeout)).Should().Be(6);
-                (await actor.Ask<SaveSnapshotSuccess>(TakeSnapshot.Instance, timeout)).Metadata.SequenceNr.Should().Be(3);
-                (await actor.Ask<int>(new Add(4), timeout)).Should().Be(10);
+                Assert.Equal(1, await actor.Ask<int>(new Add(1), timeout));
+                Assert.Equal(3, await actor.Ask<int>(new Add(2), timeout));
+                Assert.Equal(6, await actor.Ask<int>(new Add(3), timeout));
+                Assert.Equal(3, (await actor.Ask<SaveSnapshotSuccess>(TakeSnapshot.Instance, timeout)).Metadata.SequenceNr);
+                Assert.Equal(10, await actor.Ask<int>(new Add(4), timeout));
             }
             finally
             {
@@ -72,16 +72,16 @@ namespace Akka.Persistence.Sql.Tests.Sqlite
             }
 
             // the stored manifests are the serializers' own, not CLR type names
-            ReadManifests(db, "journal").Should().Equal(EventManifest, EventManifest, EventManifest, EventManifest);
-            ReadManifests(db, "snapshot").Should().Equal(SnapshotManifest);
+            Assert.Equal(new[] { EventManifest, EventManifest, EventManifest, EventManifest }, ReadManifests(db, "journal"));
+            Assert.Equal(new[] { SnapshotManifest }, ReadManifests(db, "snapshot"));
 
             // second system: recover from the snapshot plus the replayed event, then persist again
             var sys2 = ActorSystem.Create("sg-2", CreateConfig(db));
             try
             {
                 var actor = sys2.ActorOf(Props.Create(() => new SumActor(PersistenceId)));
-                (await actor.Ask<int>(GetSum.Instance, timeout)).Should().Be(10);
-                (await actor.Ask<int>(new Add(5), timeout)).Should().Be(15);
+                Assert.Equal(10, await actor.Ask<int>(GetSum.Instance, timeout));
+                Assert.Equal(15, await actor.Ask<int>(new Add(5), timeout));
             }
             finally
             {
@@ -93,14 +93,14 @@ namespace Akka.Persistence.Sql.Tests.Sqlite
             try
             {
                 var actor = sys3.ActorOf(Props.Create(() => new SumActor(PersistenceId)));
-                (await actor.Ask<int>(GetSum.Instance, timeout)).Should().Be(15);
+                Assert.Equal(15, await actor.Ask<int>(GetSum.Instance, timeout));
             }
             finally
             {
                 await sys3.Terminate();
             }
 
-            ReadManifests(db, "journal").Should().HaveCount(5).And.AllBe(EventManifest);
+            Assert.Equal(Enumerable.Repeat(EventManifest, 5), ReadManifests(db, "journal"));
         }
 
         private static string[] ReadManifests(SqliteContainer db, string table)
