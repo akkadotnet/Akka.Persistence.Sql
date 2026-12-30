@@ -9,7 +9,6 @@ using System.Threading.Tasks;
 using Akka.Configuration;
 using Akka.Persistence.Sql.Config;
 using Akka.Persistence.Sql.Tests.Common.Containers;
-using FluentAssertions.Extensions;
 using Xunit;
 
 namespace Akka.Persistence.Sql.Benchmark.Tests.SqlServer
@@ -174,7 +173,7 @@ namespace Akka.Persistence.Sql.Benchmark.Tests.SqlServer
             TagTableQueryableInsertMode tagTableQueryableInsertMode = TagTableQueryableInsertMode.Off,
             bool forceTagging = false)
         {
-            if (!fixture.InitializeDbAsync().Wait(10.Seconds()))
+            if (!fixture.InitializeDbAsync().Wait(TimeSpan.FromSeconds(10)))
                 throw new Exception("Failed to clean up database in 10 seconds");
 
             var taggingConfig = forceTagging

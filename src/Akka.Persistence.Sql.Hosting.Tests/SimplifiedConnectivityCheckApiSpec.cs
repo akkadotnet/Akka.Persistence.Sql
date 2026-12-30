@@ -10,8 +10,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Akka.Hosting;
 using Akka.Persistence.Sql.Tests.Common.Containers;
-using FluentAssertions;
-using FluentAssertions.Extensions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
@@ -32,7 +30,7 @@ namespace Akka.Persistence.Sql.Hosting.Tests
         {
             _fixture = fixture;
 
-            if (!_fixture.InitializeDbAsync().Wait(10.Seconds()))
+            if (!_fixture.InitializeDbAsync().Wait(TimeSpan.FromSeconds(10)))
                 throw new Exception("Failed to clean up database in 10 seconds");
         }
 
@@ -89,13 +87,12 @@ namespace Akka.Persistence.Sql.Hosting.Tests
                 Output?.WriteLine($"  - {check.Key}: {check.Value.Status}");
             }
 
-            persistenceHealthChecks.Should().HaveCount(4,
-                "because we registered standard + connectivity checks for both journal and snapshot");
+            Assert.Equal(4, persistenceHealthChecks.Count);
 
             // Verify all are healthy
             foreach (var check in persistenceHealthChecks)
             {
-                check.Value.Status.Should().Be(HealthStatus.Healthy);
+                Assert.Equal(HealthStatus.Healthy, check.Value.Status);
             }
         }
 
@@ -112,10 +109,9 @@ namespace Akka.Persistence.Sql.Hosting.Tests
             var journalConnectivityCheck = healthReport.Entries
                 .FirstOrDefault(e => e.Key.Contains("Journal") && e.Key.Contains("Connectivity"));
 
-            journalConnectivityCheck.Should().NotBeNull("journal connectivity check should be registered");
-            journalConnectivityCheck.Value.Status.Should().Be(HealthStatus.Healthy,
-                "database connection should be valid");
-            journalConnectivityCheck.Value.Description.Should().Contain("successful");
+            Assert.NotNull(journalConnectivityCheck.Key);
+            Assert.Equal(HealthStatus.Healthy, journalConnectivityCheck.Value.Status);
+            Assert.Contains("successful", journalConnectivityCheck.Value.Description);
         }
 
         [Fact]
@@ -131,10 +127,9 @@ namespace Akka.Persistence.Sql.Hosting.Tests
             var snapshotConnectivityCheck = healthReport.Entries
                 .FirstOrDefault(e => e.Key.Contains("SnapshotStore") && e.Key.Contains("Connectivity"));
 
-            snapshotConnectivityCheck.Should().NotBeNull("snapshot connectivity check should be registered");
-            snapshotConnectivityCheck.Value.Status.Should().Be(HealthStatus.Healthy,
-                "database connection should be valid");
-            snapshotConnectivityCheck.Value.Description.Should().Contain("successful");
+            Assert.NotNull(snapshotConnectivityCheck.Key);
+            Assert.Equal(HealthStatus.Healthy, snapshotConnectivityCheck.Value.Status);
+            Assert.Contains("successful", snapshotConnectivityCheck.Value.Description);
         }
 
         [Fact]
@@ -151,15 +146,13 @@ namespace Akka.Persistence.Sql.Hosting.Tests
                 .Where(e => e.Key.StartsWith("Akka.Persistence.Sql.Journal.") && e.Key.EndsWith(".Connectivity"))
                 .ToList();
 
-            journalConnectivity.Should().HaveCount(1,
-                "journal connectivity check should use default naming");
+            Assert.Single(journalConnectivity);
 
             var snapshotConnectivity = healthReport.Entries
                 .Where(e => e.Key.StartsWith("Akka.Persistence.Sql.SnapshotStore.") && e.Key.EndsWith(".Connectivity"))
                 .ToList();
 
-            snapshotConnectivity.Should().HaveCount(1,
-                "snapshot connectivity check should use default naming");
+            Assert.Single(snapshotConnectivity);
         }
     }
 
@@ -175,7 +168,7 @@ namespace Akka.Persistence.Sql.Hosting.Tests
         {
             _fixture = fixture;
 
-            if (!_fixture.InitializeDbAsync().Wait(10.Seconds()))
+            if (!_fixture.InitializeDbAsync().Wait(TimeSpan.FromSeconds(10)))
                 throw new Exception("Failed to clean up database in 10 seconds");
         }
 
@@ -220,15 +213,15 @@ namespace Akka.Persistence.Sql.Hosting.Tests
                 .Where(e => e.Key.Contains("custom"))
                 .ToList();
 
-            customChecks.Should().HaveCount(2, "should have both custom journal and snapshot connectivity checks");
+            Assert.Equal(2, customChecks.Count);
 
             // Verify the custom journal connectivity check exists and is healthy
-            healthReport.Entries.Keys.Should().Contain("custom-journal-connectivity");
-            healthReport.Entries["custom-journal-connectivity"].Status.Should().Be(HealthStatus.Healthy);
+            Assert.Contains("custom-journal-connectivity", healthReport.Entries.Keys);
+            Assert.Equal(HealthStatus.Healthy, healthReport.Entries["custom-journal-connectivity"].Status);
 
             // Verify the custom snapshot connectivity check exists and is healthy
-            healthReport.Entries.Keys.Should().Contain("custom-snapshot-connectivity");
-            healthReport.Entries["custom-snapshot-connectivity"].Status.Should().Be(HealthStatus.Healthy);
+            Assert.Contains("custom-snapshot-connectivity", healthReport.Entries.Keys);
+            Assert.Equal(HealthStatus.Healthy, healthReport.Entries["custom-snapshot-connectivity"].Status);
         }
     }
 }

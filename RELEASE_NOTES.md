@@ -1,3 +1,37 @@
+#### 1.6.0-rc.2 December 29th 2026 ####
+
+Updates Akka.NET and Akka.Hosting from 1.6.0-rc.1 to 1.6.0-rc.2. The database schema and the stored event and snapshot formats don't change.
+
+* [Make the Hosting options work with dynamic type loading off](https://github.com/akkadotnet/Akka.Persistence.Sql/pull/653) - `WithSqlPersistence` now works with the `Akka.DynamicTypeLoading` switch off. Your code and the generated HOCON don't change. The plugin still doesn't work under Native AOT. With the switch off, register `NewtonSoftJsonSerializer` in code to read rows stored with Newtonsoft.Json, and name a serializer registered with `WithCustomSerializer` in `SqlJournalOptions.Serializer` instead of `"json"`. ([#653](https://github.com/akkadotnet/Akka.Persistence.Sql/pull/653), fixes [#597](https://github.com/akkadotnet/Akka.Persistence.Sql/issues/597))
+
+**Changes in Akka.NET 1.6.0-rc.2 that affect this plugin**
+
+* `WithHealthCheck()` on the journal and snapshot store now reports the `unHealthyStatus` you pass, `Degraded` by default, when the plugin is unhealthy. It used to always report `Unhealthy`. Pass `HealthStatus.Unhealthy` to keep the old status. `WithConnectivityCheck()` doesn't change. ([akka.net#9355](https://github.com/akkadotnet/akka.net/pull/9355))
+* If two `WithCustomSerializer` calls bind the same event or snapshot type, the last one now wins, and a `SerializationSetup` added with `AddSetup` is no longer dropped. Either can change the serializer used for new rows. Check for types bound twice before you upgrade, and keep both serializers registered so existing rows stay readable. ([akka.net#9379](https://github.com/akkadotnet/akka.net/pull/9379))
+
+See the [Akka.NET 1.6.0-rc.2 release notes](https://github.com/akkadotnet/akka.net/releases/tag/1.6.0-rc.2) for the other changes. If you're upgrading from 1.5, read the [SQL 1.6.0-rc.1 release notes](https://github.com/akkadotnet/Akka.Persistence.Sql/releases/tag/1.6.0-rc.1) too.
+
+#### 1.6.0-rc.1 December 27th 2026 ####
+
+Updates Akka.NET and Akka.Hosting from 1.6.0-beta10 to 1.6.0-rc.1.
+
+* Akka.NET now requires an explicit serializer binding for persisted event and snapshot types by default. Register bindings for your payload types, or retain the Newtonsoft.Json fallback with `WithStrictSerialization(false)` in Akka.Hosting or `akka.actor.serialization-settings.allow-unregistered-types = true` in HOCON. Rows with a stored serializer ID still use that serializer for reads. For legacy journal and snapshot rows without a serializer ID, bind the payload type to the serializer that wrote the row, or enable the fallback if it was written with Newtonsoft.Json. See the [Akka.NET 1.6.0-rc.1 release notes](https://github.com/akkadotnet/akka.net/releases/tag/1.6.0-rc.1).
+
+**Upgrading from 1.5**
+
+* `Akka.Persistence.Sql` and `Akka.Persistence.Sql.Hosting` target .NET 10. Move your application and Akka.NET dependencies to the 1.6 line. See the [Akka.NET 1.6 upgrade guide](https://github.com/akkadotnet/akka.net/blob/1.6.0-rc.1/GETTING_STARTED_V1.6.md).
+* Register event adapters through the `journalBuilder` callback of `WithSqlPersistence(...)` in place of `JournalOptions.Adapters`. See the [SQL 1.6.0-beta2 release notes](https://github.com/akkadotnet/Akka.Persistence.Sql/releases/tag/1.6.0-beta2).
+* SQL 1.5.73 already includes LinqToDB 6 and opt-in tag-table insert batching. If you're moving from an older 1.5 release with custom LinqToDB 5 providers or interceptors, see the [LinqToDB 6 migration and SQL plugin changes](https://github.com/akkadotnet/Akka.Persistence.Sql/releases/tag/1.6.0-beta4).
+
+For earlier 1.6 previews, see also the [1.6.0-beta3 fix for source-generated serializer manifests](https://github.com/akkadotnet/Akka.Persistence.Sql/releases/tag/1.6.0-beta3).
+
+#### 1.6.0-beta10 December 17th 2026 ####
+
+Built against Akka.NET 1.6.0-beta10 and Akka.Hosting 1.6.0-beta10.
+
+* Bumped to Akka.NET and Akka.Hosting 1.6.0-beta10. ([#640](https://github.com/akkadotnet/Akka.Persistence.Sql/pull/640)) Akka.NET 1.6.0-beta10 changes the default `Ask` timeout from infinite to 5 seconds and moves Serialization V2 to MessagePack 4.1.1. See [Akka.NET v1.6 breaking changes](https://github.com/akkadotnet/akka.net/blob/dev/BREAKING_CHANGES_V1.6.md).
+* NuGet sorts 1.6.0-beta10 below 1.6.0-beta2 through 1.6.0-beta9. Reference this version explicitly: an update to "latest" does not offer it.
+
 #### 1.6.0-beta5 November 4th 2026 ####
 
 Built against Akka.NET 1.6.0-beta5 and Akka.Hosting 1.6.0-beta5.

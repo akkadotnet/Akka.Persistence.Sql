@@ -8,8 +8,6 @@ using System;
 using System.Threading.Tasks;
 using Akka.Persistence.TCK.Serialization;
 using Akka.Persistence.TCK.Snapshot;
-using FluentAssertions;
-using FluentAssertions.Extensions;
 using Xunit;
 
 namespace Akka.Persistence.Sql.Tests
@@ -32,18 +30,18 @@ namespace Akka.Persistence.Sql.Tests
             var now = DateTime.UtcNow;
             var metadata = new SnapshotMetadata(PersistenceId, 0, DateTime.MinValue);
             snapshotStore.Tell(new SaveSnapshot(metadata, snap), SenderProbe);
-            var success = await SenderProbe.ExpectMsgAsync<SaveSnapshotSuccess>(10.Minutes());
-            success.Metadata.PersistenceId.Should().Be(metadata.PersistenceId);
-            success.Metadata.Timestamp.Should().BeAfter(now);
-            success.Metadata.SequenceNr.Should().Be(metadata.SequenceNr);
+            var success = await SenderProbe.ExpectMsgAsync<SaveSnapshotSuccess>(TimeSpan.FromMinutes(10));
+            Assert.Equal(metadata.PersistenceId, success.Metadata.PersistenceId);
+            Assert.True(success.Metadata.Timestamp > now, $"Expected {success.Metadata.Timestamp:O} to be after {now:O}");
+            Assert.Equal(metadata.SequenceNr, success.Metadata.SequenceNr);
         
             now = DateTime.UtcNow;
             metadata = new SnapshotMetadata(PersistenceId, 0, DateTime.MinValue);
             snapshotStore.Tell(new SaveSnapshot(metadata, 3), SenderProbe);
             success = await SenderProbe.ExpectMsgAsync<SaveSnapshotSuccess>();
-            success.Metadata.PersistenceId.Should().Be(metadata.PersistenceId);
-            success.Metadata.Timestamp.Should().BeAfter(now);
-            success.Metadata.SequenceNr.Should().Be(metadata.SequenceNr);
+            Assert.Equal(metadata.PersistenceId, success.Metadata.PersistenceId);
+            Assert.True(success.Metadata.Timestamp > now, $"Expected {success.Metadata.Timestamp:O} to be after {now:O}");
+            Assert.Equal(metadata.SequenceNr, success.Metadata.SequenceNr);
         }        
     }
 }

@@ -9,7 +9,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Akka.Hosting;
 using Akka.Persistence.Sql.Tests.Common.Containers;
-using FluentAssertions;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Xunit;
 
@@ -51,8 +50,8 @@ namespace Akka.Persistence.Sql.Hosting.Tests
             var result = await check.CheckHealthAsync(context, CancellationToken.None);
 
             // Assert
-            result.Status.Should().Be(HealthStatus.Healthy);
-            result.Description.Should().Contain("successful");
+            Assert.Equal(HealthStatus.Healthy, result.Status);
+            Assert.Contains("successful", result.Description);
         }
 
         [Fact]
@@ -70,8 +69,8 @@ namespace Akka.Persistence.Sql.Hosting.Tests
             var result = await check.CheckHealthAsync(context, CancellationToken.None);
 
             // Assert
-            result.Status.Should().Be(HealthStatus.Unhealthy);
-            result.Exception.Should().NotBeNull();
+            Assert.Equal(HealthStatus.Unhealthy, result.Status);
+            Assert.NotNull(result.Exception);
         }
 
         [Fact]
@@ -89,8 +88,8 @@ namespace Akka.Persistence.Sql.Hosting.Tests
             var result = await check.CheckHealthAsync(context, CancellationToken.None);
 
             // Assert
-            result.Status.Should().Be(HealthStatus.Healthy);
-            result.Description.Should().Contain("successful");
+            Assert.Equal(HealthStatus.Healthy, result.Status);
+            Assert.Contains("successful", result.Description);
         }
 
         [Fact]
@@ -108,8 +107,8 @@ namespace Akka.Persistence.Sql.Hosting.Tests
             var result = await check.CheckHealthAsync(context, CancellationToken.None);
 
             // Assert
-            result.Status.Should().Be(HealthStatus.Unhealthy);
-            result.Exception.Should().NotBeNull();
+            Assert.Equal(HealthStatus.Unhealthy, result.Status);
+            Assert.NotNull(result.Exception);
         }
 
         [Fact]
@@ -117,7 +116,7 @@ namespace Akka.Persistence.Sql.Hosting.Tests
         {
             // Act & Assert
             var action = () => new SqlJournalConnectivityCheck(null!, "SQLiteClassic", "sql");
-            action.Should().Throw<ArgumentNullException>().Where(ex => ex.ParamName == "connectionString");
+            Assert.Throws<ArgumentNullException>("connectionString", action);
         }
 
         [Fact]
@@ -125,7 +124,7 @@ namespace Akka.Persistence.Sql.Hosting.Tests
         {
             // Act & Assert
             var action = () => new SqlJournalConnectivityCheck("valid-connection", null!, "sql");
-            action.Should().Throw<ArgumentNullException>().Where(ex => ex.ParamName == "providerName");
+            Assert.Throws<ArgumentNullException>("providerName", action);
         }
 
         [Fact]
@@ -133,7 +132,7 @@ namespace Akka.Persistence.Sql.Hosting.Tests
         {
             // Act & Assert
             var action = () => new SqlJournalConnectivityCheck("valid-connection", "SQLiteClassic", null!);
-            action.Should().Throw<ArgumentNullException>().Where(ex => ex.ParamName == "journalId");
+            Assert.Throws<ArgumentNullException>("journalId", action);
         }
 
         [Fact]
@@ -141,7 +140,7 @@ namespace Akka.Persistence.Sql.Hosting.Tests
         {
             // Act & Assert
             var action = () => new SqlSnapshotStoreConnectivityCheck(null!, "SQLiteClassic", "sql");
-            action.Should().Throw<ArgumentNullException>().Where(ex => ex.ParamName == "connectionString");
+            Assert.Throws<ArgumentNullException>("connectionString", action);
         }
 
         [Fact]
@@ -149,7 +148,7 @@ namespace Akka.Persistence.Sql.Hosting.Tests
         {
             // Act & Assert
             var action = () => new SqlSnapshotStoreConnectivityCheck("valid-connection", null!, "sql");
-            action.Should().Throw<ArgumentNullException>().Where(ex => ex.ParamName == "providerName");
+            Assert.Throws<ArgumentNullException>("providerName", action);
         }
 
         [Fact]
@@ -157,7 +156,7 @@ namespace Akka.Persistence.Sql.Hosting.Tests
         {
             // Act & Assert
             var action = () => new SqlSnapshotStoreConnectivityCheck("valid-connection", "SQLiteClassic", null!);
-            action.Should().Throw<ArgumentNullException>().Where(ex => ex.ParamName == "snapshotStoreId");
+            Assert.Throws<ArgumentNullException>("snapshotStoreId", action);
         }
     }
 }

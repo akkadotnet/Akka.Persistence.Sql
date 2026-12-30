@@ -25,11 +25,8 @@ using Akka.Streams.TestKit;
 using Akka.TestKit;
 using Akka.TestKit.Extensions;
 using Akka.Util;
-using FluentAssertions;
-using FluentAssertions.Extensions;
 using Xunit;
 
-using static FluentAssertions.FluentActions;
 
 namespace Akka.Persistence.Sql.Tests.Query;
 
@@ -80,7 +77,7 @@ public abstract class QueryThrottleSpecsBase<T> : PluginSpec where T : ITestCont
 
     private static Configuration.Config Config(TagMode tagMode, T fixture)
     {
-        if (!fixture.InitializeDbAsync().Wait(10.Seconds()))
+        if (!fixture.InitializeDbAsync().Wait(TimeSpan.FromSeconds(10)))
             throw new Exception("Failed to clean up database in 10 seconds");
 
         return ConfigurationFactory.ParseString(
@@ -151,15 +148,15 @@ akka.test.single-expect-default = 10s
         var probe = dao.AllPersistenceIdsSource(long.MaxValue)
             .RunWith(this.SinkProbe<string>(), _materializer);
 
-        await probe.ExpectSubscriptionAsync().WaitAsync(1.Seconds());
+        await probe.ExpectSubscriptionAsync().WaitAsync(TimeSpan.FromSeconds(1));
         await probe.RequestAsync(100);
         await _throttlerProbe.ExpectMsgAsync<RequestQueryStart>();
         var streamActor = _throttlerProbe.LastSender;
         
-        await probe.ExpectNoMsgAsync(200.Milliseconds());
+        await probe.ExpectNoMsgAsync(TimeSpan.FromMilliseconds(200));
         streamActor.Tell(QueryStartGranted.Instance);
         
-        await probe.ExpectNextAsync(Pid, 1.Seconds());
+        await probe.ExpectNextAsync(Pid, TimeSpan.FromSeconds(1));
         await probe.ExpectCompleteAsync();
     }
 
@@ -186,12 +183,12 @@ akka.test.single-expect-default = 10s
         var probe = dao.EventsByTag("green", 0, long.MaxValue, long.MaxValue)
             .RunWith(this.SinkProbe<Try<(IPersistentRepresentation, string[], long)>>(), _materializer);
 
-        await probe.ExpectSubscriptionAsync().WaitAsync(1.Seconds());
+        await probe.ExpectSubscriptionAsync().WaitAsync(TimeSpan.FromSeconds(1));
         await probe.RequestAsync(10);
         await _throttlerProbe.ExpectMsgAsync<RequestQueryStart>();
         var streamActor = _throttlerProbe.LastSender;
         
-        await probe.ExpectNoMsgAsync(200.Milliseconds());
+        await probe.ExpectNoMsgAsync(TimeSpan.FromMilliseconds(200));
         streamActor.Tell(QueryStartGranted.Instance);
 
         await ValidateRepresentation(probe, "a", 2L, "a green apple", "apple", "green");
@@ -202,13 +199,13 @@ akka.test.single-expect-default = 10s
 
         async Task ValidateRepresentation(TestSubscriber.Probe<Try<(IPersistentRepresentation, string[], long)>> p, string persistenceId, long sequenceNr, object payload, params string[] tags)
         {
-            var next = await p.ExpectNextAsync(1.Seconds());
-            next.IsSuccess.Should().BeTrue();
+            var next = await p.ExpectNextAsync(TimeSpan.FromSeconds(1));
+            Assert.True(next.IsSuccess);
             var (representation, elemTags, _) = next.Get();
-            representation.PersistenceId.Should().Be(persistenceId);
-            representation.SequenceNr.Should().Be(sequenceNr);
-            representation.Payload.Should().Be(payload);
-            elemTags.Should().BeEquivalentTo(tags);
+            Assert.Equal(persistenceId, representation.PersistenceId);
+            Assert.Equal(sequenceNr, representation.SequenceNr);
+            Assert.Equal(payload, representation.Payload);
+            Assert.Equivalent(tags, elemTags, strict: true);
         }
     }
 
@@ -221,12 +218,12 @@ akka.test.single-expect-default = 10s
         var probe = dao.Events(0, long.MaxValue, long.MaxValue)
             .RunWith(this.SinkProbe<Try<(IPersistentRepresentation, string[], long)>>(), _materializer);
 
-        await probe.ExpectSubscriptionAsync().WaitAsync(1.Seconds());
+        await probe.ExpectSubscriptionAsync().WaitAsync(TimeSpan.FromSeconds(1));
         await probe.RequestAsync(10);
         await _throttlerProbe.ExpectMsgAsync<RequestQueryStart>();
         var streamActor = _throttlerProbe.LastSender;
         
-        await probe.ExpectNoMsgAsync(200.Milliseconds());
+        await probe.ExpectNoMsgAsync(TimeSpan.FromMilliseconds(200));
         streamActor.Tell(QueryStartGranted.Instance);
 
         await ValidateRepresentation(probe, Pid, 1L, "a-1");
@@ -239,13 +236,13 @@ akka.test.single-expect-default = 10s
 
         async Task ValidateRepresentation(TestSubscriber.Probe<Try<(IPersistentRepresentation, string[], long)>> p, string persistenceId, long sequenceNr, object payload, params string[] tags)
         {
-            var next = await p.ExpectNextAsync(1.Seconds());
-            next.IsSuccess.Should().BeTrue();
+            var next = await p.ExpectNextAsync(TimeSpan.FromSeconds(1));
+            Assert.True(next.IsSuccess);
             var (representation, elemTags, _) = next.Get();
-            representation.PersistenceId.Should().Be(persistenceId);
-            representation.SequenceNr.Should().Be(sequenceNr);
-            representation.Payload.Should().Be(payload);
-            elemTags.Should().BeEquivalentTo(tags);
+            Assert.Equal(persistenceId, representation.PersistenceId);
+            Assert.Equal(sequenceNr, representation.SequenceNr);
+            Assert.Equal(payload, representation.Payload);
+            Assert.Equivalent(tags, elemTags, strict: true);
         }
     }
 
@@ -259,12 +256,12 @@ akka.test.single-expect-default = 10s
         var probe = source
             .RunWith(this.SinkProbe<Try<ReplayCompletion>>(), _materializer);
 
-        await probe.ExpectSubscriptionAsync().WaitAsync(1.Seconds());
+        await probe.ExpectSubscriptionAsync().WaitAsync(TimeSpan.FromSeconds(1));
         await probe.RequestAsync(10);
         await _throttlerProbe.ExpectMsgAsync<RequestQueryStart>();
         var streamActor = _throttlerProbe.LastSender;
         
-        await probe.ExpectNoMsgAsync(200.Milliseconds());
+        await probe.ExpectNoMsgAsync(TimeSpan.FromMilliseconds(200));
         streamActor.Tell(QueryStartGranted.Instance);
 
         await ValidateReplay(probe, Pid, 1L, "a-1");
@@ -279,11 +276,11 @@ akka.test.single-expect-default = 10s
         async Task ValidateReplay(TestSubscriber.Probe<Try<ReplayCompletion>> p, string persistenceId, long sequenceNr, object payload)
         {
             var next = await p.ExpectNextAsync();
-            next.IsSuccess.Should().BeTrue();
+            Assert.True(next.IsSuccess);
             var completion = next.Get();
-            completion.Representation.PersistenceId.Should().Be(persistenceId);
-            completion.Representation.SequenceNr.Should().Be(sequenceNr);
-            completion.Representation.Payload.Should().Be(payload);
+            Assert.Equal(persistenceId, completion.Representation.PersistenceId);
+            Assert.Equal(sequenceNr, completion.Representation.SequenceNr);
+            Assert.Equal(payload, completion.Representation.Payload);
         }
     }
 
@@ -296,19 +293,19 @@ akka.test.single-expect-default = 10s
         var probe = dao.JournalSequence(0, long.MaxValue)
             .RunWith(this.SinkProbe<long>(), _materializer);
 
-        await probe.ExpectSubscriptionAsync().WaitAsync(1.Seconds());
+        await probe.ExpectSubscriptionAsync().WaitAsync(TimeSpan.FromSeconds(1));
         await probe.RequestAsync(10);
         await _throttlerProbe.ExpectMsgAsync<RequestQueryStart>();
         var streamActor = _throttlerProbe.LastSender;
         
-        await probe.ExpectNoMsgAsync(200.Milliseconds());
+        await probe.ExpectNoMsgAsync(TimeSpan.FromMilliseconds(200));
         streamActor.Tell(QueryStartGranted.Instance);
 
-        await probe.ExpectNextAsync(1, 1.Seconds());
-        await probe.ExpectNextAsync(2, 1.Seconds());
-        await probe.ExpectNextAsync(3, 1.Seconds());
-        await probe.ExpectNextAsync(4, 1.Seconds());
-        await probe.ExpectNextAsync(5, 1.Seconds());
+        await probe.ExpectNextAsync(1, TimeSpan.FromSeconds(1));
+        await probe.ExpectNextAsync(2, TimeSpan.FromSeconds(1));
+        await probe.ExpectNextAsync(3, TimeSpan.FromSeconds(1));
+        await probe.ExpectNextAsync(4, TimeSpan.FromSeconds(1));
+        await probe.ExpectNextAsync(5, TimeSpan.FromSeconds(1));
         await probe.ExpectCompleteAsync();
     }
     
@@ -323,11 +320,10 @@ akka.test.single-expect-default = 10s
         await _throttlerProbe.ExpectMsgAsync<RequestQueryStart>();
         var streamActor = _throttlerProbe.LastSender;
 
-        await Awaiting(async () => await task.WaitAsync(200.Milliseconds()))
-            .Should().ThrowAsync<TimeoutException>();
+        await Assert.ThrowsAnyAsync<TimeoutException>(async () => await task.WaitAsync(TimeSpan.FromMilliseconds(200)));
         streamActor.Tell(QueryStartGranted.Instance);
 
-        (await task).Should().Be(5);
+        Assert.Equal(5, await task);
     }
     
     

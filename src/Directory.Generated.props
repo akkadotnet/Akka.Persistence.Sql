@@ -1,10 +1,15 @@
 <Project>
   <PropertyGroup>
-    <VersionPrefix>1.6.0-beta5</VersionPrefix>
-    <PackageReleaseNotes>Built against Akka.NET 1.6.0-beta5 and Akka.Hosting 1.6.0-beta5.
+    <VersionPrefix>1.6.0-rc.2</VersionPrefix>
+    <PackageReleaseNotes>Updates Akka.NET and Akka.Hosting from 1.6.0-rc.1 to 1.6.0-rc.2. The database schema and the stored event and snapshot formats don't change.
 
-* NuGet publishing moves to GitHub Actions with NuGet trusted publishing (OIDC), replacing the Azure DevOps tag-triggered release pipeline. ([#626](https://github.com/akkadotnet/Akka.Persistence.Sql/pull/626))
-* Fixed NU1506 and NU1903 restore warnings: removed a duplicate `FluentAssertions` `PackageVersion` entry (no project's resolved version changes) and bumped `Microsoft.Data.Sqlite` / `Microsoft.Data.Sqlite.Core` from 8.0.7 to 8.0.33 so `SQLitePCLRaw` resolves to 2.1.13 instead of 2.1.6, which is affected by GHSA-2m69-gcr7-jv3q. Only test, tooling and example projects reference these; the shipped packages are unaffected. ([#628](https://github.com/akkadotnet/Akka.Persistence.Sql/pull/628))
-* Bumped to Akka.NET and Akka.Hosting 1.6.0-beta5. ([#631](https://github.com/akkadotnet/Akka.Persistence.Sql/pull/631))</PackageReleaseNotes>
+* [Make the Hosting options work with dynamic type loading off](https://github.com/akkadotnet/Akka.Persistence.Sql/pull/653) - `WithSqlPersistence` now works with the `Akka.DynamicTypeLoading` switch off. Your code and the generated HOCON don't change. The plugin still doesn't work under Native AOT. With the switch off, register `NewtonSoftJsonSerializer` in code to read rows stored with Newtonsoft.Json, and name a serializer registered with `WithCustomSerializer` in `SqlJournalOptions.Serializer` instead of `"json"`. ([#653](https://github.com/akkadotnet/Akka.Persistence.Sql/pull/653), fixes [#597](https://github.com/akkadotnet/Akka.Persistence.Sql/issues/597))
+
+**Changes in Akka.NET 1.6.0-rc.2 that affect this plugin**
+
+* `WithHealthCheck()` on the journal and snapshot store now reports the `unHealthyStatus` you pass, `Degraded` by default, when the plugin is unhealthy. It used to always report `Unhealthy`. Pass `HealthStatus.Unhealthy` to keep the old status. `WithConnectivityCheck()` doesn't change. ([akka.net#9355](https://github.com/akkadotnet/akka.net/pull/9355))
+* If two `WithCustomSerializer` calls bind the same event or snapshot type, the last one now wins, and a `SerializationSetup` added with `AddSetup` is no longer dropped. Either can change the serializer used for new rows. Check for types bound twice before you upgrade, and keep both serializers registered so existing rows stay readable. ([akka.net#9379](https://github.com/akkadotnet/akka.net/pull/9379))
+
+See the [Akka.NET 1.6.0-rc.2 release notes](https://github.com/akkadotnet/akka.net/releases/tag/1.6.0-rc.2) for the other changes. If you're upgrading from 1.5, read the [SQL 1.6.0-rc.1 release notes](https://github.com/akkadotnet/Akka.Persistence.Sql/releases/tag/1.6.0-rc.1) too.</PackageReleaseNotes>
   </PropertyGroup>
 </Project>

@@ -14,7 +14,6 @@ using Akka.Persistence.Sql.Tests.Common.Query;
 using Akka.Persistence.Sql.Tests.Sqlite;
 using Akka.Streams.Dsl;
 using Akka.Streams.TestKit;
-using FluentAssertions;
 using Xunit;
 
 namespace Akka.Persistence.Sql.Tests.Query.MsSqlite

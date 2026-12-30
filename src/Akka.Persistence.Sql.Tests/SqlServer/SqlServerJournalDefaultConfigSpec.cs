@@ -13,8 +13,6 @@ using Akka.Persistence.Sql.Db;
 using Akka.Persistence.Sql.Tests.Common.Containers;
 using Akka.Persistence.TCK.Journal;
 using Akka.TestKit.Extensions;
-using FluentAssertions;
-using FluentAssertions.Extensions;
 using LinqToDB.SchemaProvider;
 using Xunit;
 using Xunit.Sdk;
@@ -71,7 +69,7 @@ namespace Akka.Persistence.Sql.Tests.SqlServer
 
         private static Configuration.Config Configuration(SqlServerContainer fixture)
         {
-            if (!fixture.InitializeDbAsync().Wait(10.Seconds()))
+            if (!fixture.InitializeDbAsync().Wait(TimeSpan.FromSeconds(10)))
                 throw new Exception("Failed to clean up database in 10 seconds");
 
             return SqlJournalDefaultSpecConfig.GetDefaultConfig(fixture.ProviderName, fixture.ConnectionString);
@@ -84,14 +82,14 @@ namespace Akka.Persistence.Sql.Tests.SqlServer
             var journal = Persistence.Instance.Apply(Sys).JournalFor(null);
 
             // wait until journal is initialized
-            var _ = await journal.Ask<ActorIdentity>(new Identify(null)).WaitAsync(3.Seconds());
+            var _ = await journal.Ask<ActorIdentity>(new Identify(null)).WaitAsync(TimeSpan.FromSeconds(3));
 
             var config = GetConfig();
             var schema = GetSchema(config);
 
             // journal table
             var journalTable = schema.Tables.FirstOrDefault(t => t.TableName == "journal");
-            journalTable.Should().NotBeNull();
+            Assert.NotNull(journalTable);
             var journalColumns = journalTable!.Columns.Select(c => c.ColumnName).ToList();
             foreach (var column in _journalTableColumnNames)
             {
@@ -99,11 +97,11 @@ namespace Akka.Persistence.Sql.Tests.SqlServer
                     throw new XunitException($"Journal table does not contain the required column {column}");
             }
 
-            journalColumns.Should().BeEmpty("Journal table should not contain any superfluous columns");
+            Assert.Empty(journalColumns);
 
             // tag table
             var tagTable = schema.Tables.FirstOrDefault(t => t.TableName == "tags");
-            tagTable.Should().NotBeNull();
+            Assert.NotNull(tagTable);
             var tagColumns = tagTable!.Columns.Select(c => c.ColumnName).ToList();
             foreach (var column in _tagTableColumnNames)
             {
@@ -111,14 +109,14 @@ namespace Akka.Persistence.Sql.Tests.SqlServer
                     throw new XunitException($"Tag table does not contain the required column {column}");
             }
 
-            tagColumns.Should().BeEmpty("Tag table should not contain any superfluous columns");
+            Assert.Empty(tagColumns);
         }
 
         // Used to test that metadata table is valid
         private void AssertMetadataTableExistsAndValid(DatabaseSchema schema)
         {
             var metadataTable = schema.Tables.FirstOrDefault(t => t.TableName == "journal_metadata");
-            metadataTable.Should().NotBeNull();
+            Assert.NotNull(metadataTable);
             var metadataColumns = metadataTable!.Columns.Select(c => c.ColumnName).ToList();
             foreach (var column in _metadataTableColumnNames)
             {
@@ -126,7 +124,7 @@ namespace Akka.Persistence.Sql.Tests.SqlServer
                     throw new XunitException($"Journal metadata table does not contain the required column {column}");
             }
 
-            metadataColumns.Should().BeEmpty("Journal metadata table should not contain any superfluous columns");
+            Assert.Empty(metadataColumns);
         }
 
         private JournalConfig GetConfig()

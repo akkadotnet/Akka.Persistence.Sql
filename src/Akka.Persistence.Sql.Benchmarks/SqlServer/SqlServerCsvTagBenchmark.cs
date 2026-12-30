@@ -4,6 +4,7 @@
 //  </copyright>
 // -----------------------------------------------------------------------
 
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -15,7 +16,6 @@ using Akka.Persistence.Sql.Benchmarks.Configurations;
 using Akka.Persistence.Sql.Query;
 using Akka.Streams;
 using BenchmarkDotNet.Attributes;
-using FluentAssertions;
 
 namespace Akka.Persistence.Sql.Benchmarks.SqlServer
 {
@@ -85,7 +85,7 @@ akka.persistence.query.journal.sql {{
             await source.RunForeach(
                 msg => { events.Add(msg); },
                 _materializer);
-            events.Select(e => e.SequenceNr).Should().BeEquivalentTo(Enumerable.Range(2000001, 10));
+            ValidateSequenceNumbers(events, 10);
         }
 
         [Benchmark]
@@ -96,7 +96,7 @@ akka.persistence.query.journal.sql {{
             await source.RunForeach(
                 msg => { events.Add(msg); },
                 _materializer);
-            events.Select(e => e.SequenceNr).Should().BeEquivalentTo(Enumerable.Range(2000001, 100));
+            ValidateSequenceNumbers(events, 100);
         }
 
         [Benchmark]
@@ -107,7 +107,7 @@ akka.persistence.query.journal.sql {{
             await source.RunForeach(
                 msg => { events.Add(msg); },
                 _materializer);
-            events.Select(e => e.SequenceNr).Should().BeEquivalentTo(Enumerable.Range(2000001, 1000));
+            ValidateSequenceNumbers(events, 1000);
         }
 
         [Benchmark]
@@ -118,7 +118,16 @@ akka.persistence.query.journal.sql {{
             await source.RunForeach(
                 msg => { events.Add(msg); },
                 _materializer);
-            events.Select(e => e.SequenceNr).Should().BeEquivalentTo(Enumerable.Range(2000001, 10000));
+            ValidateSequenceNumbers(events, 10000);
+        }
+
+        private static void ValidateSequenceNumbers(List<EventEnvelope> events, int count)
+        {
+            const int firstSequenceNumber = 2000001;
+            var actual = events.Select(e => e.SequenceNr).Order();
+            var expected = Enumerable.Range(firstSequenceNumber, count).Select(sequenceNumber => (long)sequenceNumber);
+            if (!actual.SequenceEqual(expected))
+                throw new InvalidOperationException($"Expected sequence numbers {firstSequenceNumber} through {firstSequenceNumber + count - 1}.");
         }
     }
 }

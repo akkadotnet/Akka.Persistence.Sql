@@ -7,7 +7,6 @@
 using System;
 using Akka.Configuration;
 using Akka.Persistence.Sql.Tests.Common.Containers;
-using FluentAssertions.Extensions;
 
 namespace Akka.Persistence.Sql.Tests.SqlServer
 {
@@ -15,7 +14,7 @@ namespace Akka.Persistence.Sql.Tests.SqlServer
     {
         public static Configuration.Config Create(SqlServerContainer fixture, string tableName)
         {
-            if (!fixture.InitializeDbAsync().Wait(10.Seconds()))
+            if (!fixture.InitializeDbAsync().Wait(TimeSpan.FromSeconds(10)))
                 throw new Exception("Failed to clean up database in 10 seconds");
 
             return ConfigurationFactory.ParseString(
@@ -43,7 +42,7 @@ akka.persistence {{
     {
         public static Configuration.Config Create(SqlServerContainer fixture, string tableName)
         {
-            if (!fixture.InitializeDbAsync().Wait(10.Seconds()))
+            if (!fixture.InitializeDbAsync().Wait(TimeSpan.FromSeconds(10)))
                 throw new Exception("Failed to clean up database in 10 seconds");
 
             return ConfigurationFactory.ParseString(

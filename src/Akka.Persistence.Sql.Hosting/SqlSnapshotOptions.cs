@@ -9,11 +9,12 @@ using System.Data;
 using System.Text;
 using Akka.Hosting;
 using Akka.Persistence.Hosting;
+using Akka.Persistence.Sql.Snapshot;
 using LinqToDB;
 
 namespace Akka.Persistence.Sql.Hosting
 {
-    public sealed class SqlSnapshotOptions : SnapshotOptions
+    public sealed class SqlSnapshotOptions : SnapshotOptions<SqlSnapshotStore>
     {
         private static readonly Configuration.Config Default = SqlPersistence.DefaultSnapshotConfiguration;
 

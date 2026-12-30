@@ -13,7 +13,6 @@ using Akka.Persistence.Sql.Query;
 using Akka.Persistence.Sql.Tests.Common.Containers;
 using Akka.Streams;
 using Akka.Streams.TestKit;
-using FluentAssertions.Extensions;
 using Xunit;
 using Xunit.Sdk;
 
@@ -52,7 +51,7 @@ namespace Akka.Persistence.Sql.Tests.Common.Query
 
         private static Configuration.Config Config(TagMode tagMode, T fixture)
         {
-            if (!fixture.InitializeDbAsync().Wait(10.Seconds()))
+            if (!fixture.InitializeDbAsync().Wait(TimeSpan.FromSeconds(10)))
                 throw new Exception("Failed to clean up database in 10 seconds");
 
             return ConfigurationFactory.ParseString(

@@ -24,8 +24,6 @@
     <PackageReference Include="MySql.Data" />
 
     <PackageReference Include="Npgsql" />
-
-    <PackageReference Include="FluentAssertions" />
     <PackageReference Include="xunit.v3.extensibility.core" />
     <PackageReference Include="xunit.runner.visualstudio">
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
