@@ -34,6 +34,10 @@ It helps when many callers ask for different keys at the same time, each result 
 
 This compares against sequential reads. It does not show the gain over 25 parallel reads on 25 connections.
 
+The benchmark in PR 434 does. With the default settings, 50 concurrent readers finished 1.9 times as fast on PostgreSQL and 6.2 times as fast on SQL Server as with separate reads.
+
+**Part of that gain probably does not come from combining queries.** With 16 readers and a parallelism of 16, most reads should run alone, on as many connections as separate reads may use. They were still 23% faster on PostgreSQL and 67% faster on SQL Server. The likely reason, not verified, is that `Task.Run` in the queue moves the synchronous part of each read off the store actor, which otherwise starts the reads one after another. Every candidate below should therefore be compared with offloading alone, which needs no new SQL.
+
 SQLite gains from the bound itself. Its drivers take the write lock for every transaction and sleep 150 ms on conflict. In the probe, 16 reads took 0.2 ms in sequence and 150-900 ms in parallel, so SQLite must always use a parallelism of 1.
 
 ### When it hurts
@@ -84,13 +88,13 @@ keys.Select((key, i) => journal
 
 This has further advantages:
 
-- **Collation stops mattering.** Rows come back with the position of the request, not an id that must be matched to a .NET string. A fallback like `MatchedByCollationOnly` in `ByteArraySnapshotDao` is not needed.
+- **Collation stops mattering.** Rows come back with the position of the request, not an id that must be matched to a .NET string. With MAX + join, one row can answer several ids that the collation treats as equal, so `ByteArraySnapshotDao` has to ask the database again about ids without a row. Comparing the ids in .NET is not reliable, because it can not reproduce every collation.
 - **It needs no window functions**, which MySQL 5.7 lacks.
 - **Each key can have its own bounds.**
 
 The costs are longer SQL and more work for LinqToDB and the database to prepare it. Keys must still be sent as parameters. In the probe, about 500 batches with literal keys left 3,477 ad-hoc plans (489 MB) in SQL Server's plan cache, against 25 prepared plans (4 MB) with parameters. Expect one statement per batch size, as with `KeyFilter`.
 
-Probe, 25 ids, median (95th percentile), reading the latest snapshot. LinqToDB 6.5.1 kept each ordered lookup inside its branch and sent the ids as parameters on all three databases:
+Probe, 25 ids, median (95th percentile), reading the latest snapshot. LinqToDB 6.5.1 kept each ordered lookup inside its branch and sent the ids as parameters on all four databases:
 
 | Database | Snapshots per id | MAX + join | `ROW_NUMBER` | `UNION ALL` |
 |---|---:|---:|---:|---:|
@@ -100,8 +104,10 @@ Probe, 25 ids, median (95th percentile), reading the latest snapshot. LinqToDB 6
 | PostgreSQL | 1,000 | 3.0 (3.8) ms | 6.1 (7.1) ms | 2.5 (44.1) ms |
 | SQLite | 3 | 0.6 (0.8) ms | 0.8 (1.0) ms | 4.0 (5.6) ms |
 | SQLite | 1,000 | 2.4 (3.2) ms | 18.2 (22.3) ms | 1.4 (2.4) ms |
+| MySQL 8 | 3 | 2.0 (2.7) ms | not measured | 5.6 (9.1) ms |
+| MySQL 8 | 1,000 | 1.3 (1.9) ms | not measured | 2.3 (3.3) ms |
 
-`UNION ALL` is the best form on SQL Server at any history length. On PostgreSQL it sometimes takes about 45 ms more, for a reason not yet known; server-side JIT compilation is one candidate to check. PR 434 therefore uses `UNION ALL` on SQL Server and MAX + join elsewhere.
+`UNION ALL` is the best form on SQL Server at any history length. On PostgreSQL it sometimes takes about 45 ms more, for a reason not yet known; server-side JIT compilation is one candidate to check. On MySQL it was slower at both history lengths. PR 434 therefore uses `UNION ALL` on SQL Server and MAX + join elsewhere.
 
 **Check this first for the journal:** MAX + join still reads one index entry per row of an id, and journals have far more rows per id than snapshot tables. Find the cause of the slow `UNION ALL` runs on PostgreSQL before choosing a form there, and test both with 100,000 events per id.
 
@@ -139,7 +145,7 @@ Probe, 25 ids, median (95th percentile), reading the latest snapshot. LinqToDB 6
 
 **Expected gain.** Fewer round trips and at most `parallelism` connections for this step. SQLite should gain most, because these reads currently compete for its write lock.
 
-**Measure.** Recover 1, 16, 50 and 256 actors with a current snapshot, so no replay runs. Raise `max-concurrent-recoveries` for the 256 case, or the default of 50 will hide it. Compare total time, peak connections and the time for one actor. Repeat with 10 and 100,000 events per id, and compare the `UNION ALL` form with `GROUP BY`.
+**Measure.** Compare four variants: the current code, offloading only, a concurrency limit without batching, and full batching. Offloading alone may be enough. Recover 1, 16, 50 and 256 actors with a current snapshot, so no replay runs. Raise `max-concurrent-recoveries` for the 256 case, or the default of 50 will hide it. Compare total time, peak connections and the time for one actor. Repeat with 10 and 100,000 events per id, and compare the `UNION ALL` form with `GROUP BY`.
 
 ### 2. Idle tag and all-events streams
 
