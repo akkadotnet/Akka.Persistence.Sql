@@ -193,3 +193,34 @@ Provider name: PostgreSQL.15
 * Gen1      : GC Generation 1 collects per 1000 operations
 * Gen2      : GC Generation 2 collects per 1000 operations
 * Allocated : Allocated memory per single operation (managed only, inclusive, 1KB = 1024B)
+
+## Latest Snapshot Load Performance
+
+Time until all of a number of readers that start at the same time have loaded the latest snapshot of a different persistence id, with `latest-snapshot-batching` off (separate) and on (batched, `parallelism = 8`, `batch-size = 25`). 1,000 persistence ids with 3 snapshots of 2,000 bytes each. Mean of 20 iterations, one run, December 30th, 2026.
+
+```
+BenchmarkDotNet v0.15.8, Windows 11 (10.0.22631.6199/23H2)
+AMD Ryzen 9 7945HX, 1 CPU, 32 logical and 16 physical cores
+.NET SDK 10.0.405, .NET 10.0.16, X64 RyuJIT, Server GC
+```
+
+PostgreSQL and SQL Server 2022 run in Docker on the same machine, SQLite uses a file in WAL mode.
+
+| Database   | Readers | Separate (ms) | Batched (ms) | Batched / separate | Connections separate | Connections batched |
+|:-----------|--------:|--------------:|-------------:|-------------------:|---------------------:|--------------------:|
+| SQLite     | 1       | 0.111         | 0.122        | 1.10               | -                    | -                   |
+| SQLite     | 16      | 1.49          | 0.65         | 0.44               | -                    | -                   |
+| SQLite     | 50      | 4.56          | 1.54         | 0.34               | -                    | -                   |
+| SQLite     | 256     | 23.8          | 6.78         | 0.29               | -                    | -                   |
+| PostgreSQL | 1       | 1.03          | 1.05         | 1.03               | 1                    | 1                   |
+| PostgreSQL | 16      | 2.71          | 3.16         | 1.17               | 16                   | 8                   |
+| PostgreSQL | 50      | 6.71          | 3.58         | 0.53               | 50                   | 8                   |
+| PostgreSQL | 256     | 31.3          | 6.91         | 0.22               | 100                  | 8                   |
+| SQL Server | 1       | 1.60          | 1.63         | 1.02               | 1                    | 1                   |
+| SQL Server | 16      | 10.5          | 4.18         | 0.40               | 7                    | 8                   |
+| SQL Server | 50      | 31.4          | 5.03         | 0.16               | 11                   | 8                   |
+| SQL Server | 256     | 154           | 9.75         | 0.06               | 23                   | 8                   |
+
+Batching can be slower when there are only slightly more readers than `parallelism`, as with 16 readers on PostgreSQL. The first 8 reads run alone, and the others have to wait for one of them to finish.
+
+To run this benchmark, see the README of the `Akka.Persistence.Sql.Benchmarks` project.
