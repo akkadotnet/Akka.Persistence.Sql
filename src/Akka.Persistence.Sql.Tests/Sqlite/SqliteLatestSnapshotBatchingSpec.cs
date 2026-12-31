@@ -15,5 +15,8 @@ namespace Akka.Persistence.Sql.Tests.Sqlite
         public SqliteLatestSnapshotBatchingSpec(ITestOutputHelper output, SqliteContainer fixture) : base(output, fixture)
         {
         }
+
+        // Parallel transactions would wait for the write lock of SQLite.
+        protected override string Parallelism => "auto";
     }
 }

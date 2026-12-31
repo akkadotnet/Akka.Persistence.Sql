@@ -6,6 +6,7 @@
 
 using System;
 using System.Data;
+using System.Globalization;
 using Akka.Persistence.Sql.Extensions;
 using LinqToDB;
 
@@ -25,7 +26,9 @@ namespace Akka.Persistence.Sql.Config
     /// </summary>
     public sealed class LatestSnapshotBatchingConfig
     {
-        public LatestSnapshotBatchingConfig(bool enabled, int parallelism, int batchSize)
+        private const int DefaultParallelism = 8;
+
+        public LatestSnapshotBatchingConfig(bool enabled, int? parallelism, int batchSize)
         {
             if (parallelism < 1)
                 throw new ArgumentOutOfRangeException(nameof(parallelism), parallelism, "latest-snapshot-batching.parallelism must be at least 1.");
@@ -43,14 +46,30 @@ namespace Akka.Persistence.Sql.Config
         public bool Enabled { get; }
 
         /// <summary>
-        ///     Maximum number of queries, and so connections, running at the same time. SQLite always uses 1.
+        ///     Maximum number of queries, and so connections, running at the same time.
+        ///     <c>null</c> (<c>auto</c> in HOCON) uses 1 for SQLite and 8 for all other databases.
         /// </summary>
-        public int Parallelism { get; }
+        public int? Parallelism { get; }
 
         /// <summary>
-        ///     Maximum number of reads combined into one query.
+        ///     Maximum number of persistence ids combined into one query.
         /// </summary>
         public int BatchSize { get; }
+
+        // Transactions take the write lock of SQLite by default, also for reads, and Microsoft.Data.Sqlite sleeps
+        // when it is taken. Parallel reads are then far slower than reads one after another.
+        internal int ParallelismFor(bool isSqlite)
+            => Parallelism ?? (isSqlite ? 1 : DefaultParallelism);
+
+        internal static int? ParseParallelism(string value)
+        {
+            if (string.Equals(value, "auto", StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            return int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parallelism)
+                ? parallelism
+                : throw new ArgumentException($"latest-snapshot-batching.parallelism must be a number or auto, but was '{value}'.", nameof(value));
+        }
     }
 
     public class SnapshotConfig : IProviderConfig<SnapshotTableConfiguration>
@@ -77,7 +96,7 @@ namespace Akka.Persistence.Sql.Config
             WriteIsolationLevel = config.GetIsolationLevel("write-isolation-level");
             LatestSnapshotBatching = new LatestSnapshotBatchingConfig(
                 enabled: config.GetBoolean("latest-snapshot-batching.enabled", true),
-                parallelism: config.GetInt("latest-snapshot-batching.parallelism", 8),
+                parallelism: LatestSnapshotBatchingConfig.ParseParallelism(config.GetString("latest-snapshot-batching.parallelism", "auto")),
                 batchSize: config.GetInt("latest-snapshot-batching.batch-size", 25));
             DataOptions = null;
         }

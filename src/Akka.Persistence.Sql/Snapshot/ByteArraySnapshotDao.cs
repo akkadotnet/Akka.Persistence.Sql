@@ -56,12 +56,15 @@ namespace Akka.Persistence.Sql.Snapshot
             var batching = snapshotConfig.LatestSnapshotBatching;
             if (batching.Enabled)
             {
+                var parallelism = batching.ParallelismFor(connectionFactory.IsSqlite);
                 _latestSnapshotQueue = new BatchedReadQueue<string, Func<SelectedSnapshot>>(
-                    // The SQLite drivers take the write lock for every transaction and sleep when it is taken,
-                    // so parallel reads are far slower than reads one after another.
-                    parallelism: connectionFactory.IsSqlite ? 1 : batching.Parallelism,
+                    parallelism: parallelism,
                     maxBatchSize: batching.BatchSize,
                     read: ReadLatestSnapshotsAsync,
+                    // Drivers can do a lot of work before their first await. SqlClient, for example, waits for the
+                    // server when it begins a transaction. The SQLite drivers never run asynchronously, but that
+                    // does not matter for one read at a time.
+                    offloadReads: !connectionFactory.IsSqlite || parallelism > 1,
                     materializer: materializer,
                     shutdownToken: _shutdownCts.Token);
             }

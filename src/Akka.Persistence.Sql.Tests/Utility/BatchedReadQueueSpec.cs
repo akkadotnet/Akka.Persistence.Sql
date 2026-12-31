@@ -69,6 +69,55 @@ namespace Akka.Persistence.Sql.Tests.Utility
             Assert.InRange(sizes.Count, 10, 13);
         }
 
+        [Fact(DisplayName = "Reads that complete synchronously are batched without offloading them")]
+        public async Task SynchronousReads()
+        {
+            using var firstStarted = new SemaphoreSlim(0);
+            using var release = new ManualResetEventSlim();
+            var sizes = new ConcurrentQueue<int>();
+            using var queue = new BatchedReadQueue<string, string>(
+                parallelism: 1,
+                maxBatchSize: 10,
+                read: (keys, _) =>
+                {
+                    sizes.Enqueue(keys.Count);
+                    firstStarted.Release();
+                    release.Wait(Deadline);
+                    return Task.FromResult<IReadOnlyDictionary<string, string>>(keys.ToDictionary(k => k, k => $"result-{k}"));
+                },
+                offloadReads: false,
+                materializer: ActorMaterializer.Create(Sys),
+                shutdownToken: _shutdown.Token);
+
+            var first = queue.ReadAsync("first", CancellationToken.None);
+            Assert.True(await firstStarted.WaitAsync(Deadline));
+            var others = Enumerable.Range(0, 15).Select(i => queue.ReadAsync($"key-{i}", CancellationToken.None)).ToArray();
+            release.Set();
+
+            Assert.Equal("result-first", await first.WaitAsync(Deadline));
+            Assert.Equal(Enumerable.Range(0, 15).Select(i => $"result-key-{i}"), await Task.WhenAll(others).WaitAsync(Deadline));
+            Assert.Equal([1, 10, 5], sizes);
+        }
+
+        [Fact(DisplayName = "A request does not join a running read of the same key, but one that is waiting")]
+        public async Task SameKey()
+        {
+            using var queue = CreateQueue(parallelism: 1, batchSize: 1);
+            var running = queue.ReadAsync("a", CancellationToken.None);
+            var first = await NextRead();
+
+            var waiting = Enumerable.Range(0, 5).Select(_ => queue.ReadAsync("a", CancellationToken.None)).ToArray();
+            first.Complete();
+            Assert.Equal("result-a", await running.WaitAsync(Deadline));
+            Assert.All(waiting, request => Assert.False(request.IsCompleted));
+
+            var second = await NextRead();
+            Assert.Equal(["a"], second.Keys);
+            second.Complete();
+            Assert.All(await Task.WhenAll(waiting).WaitAsync(Deadline), result => Assert.Equal("result-a", result));
+            Assert.Empty(_reads);
+        }
+
         [Fact(DisplayName = "Keys without a result complete with null when other keys of the batch have one")]
         public async Task PartialResult()
         {
@@ -218,6 +267,7 @@ namespace Akka.Persistence.Sql.Tests.Utility
                     _readStarted.Release();
                     return read.Result;
                 },
+                offloadReads: true,
                 materializer ?? ActorMaterializer.Create(Sys),
                 _shutdown.Token);
 

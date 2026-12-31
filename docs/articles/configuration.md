@@ -556,11 +556,13 @@ akka.persistence {
         enabled = on
 
         # Maximum number of queries, and so connections, running at the same time.
-        # Reads are only combined while this many queries are already running.
-        # SQLite always uses 1, because its transactions block each other.
-        parallelism = 8
+        # Reads that wait at the same time are divided over the queries that can still be started.
+        # "auto" uses 1 for SQLite and 8 for all other databases.
+        # Do not use more than 1 for SQLite without measuring it: by default its transactions take the
+        # write lock, also for reads, and parallel reads can then be far slower.
+        parallelism = auto
 
-        # Maximum number of reads combined into one query.
+        # Maximum number of persistence ids combined into one query.
         # Use a smaller value if snapshots are very large.
         batch-size = 25
       }

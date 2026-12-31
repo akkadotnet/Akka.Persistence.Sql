@@ -196,6 +196,8 @@ Provider name: PostgreSQL.15
 
 ## Latest Snapshot Load Performance
 
+> These numbers were measured before waiting reads were divided evenly over the free queries. They have to be measured again.
+
 Time until all of a number of readers that start at the same time have loaded the latest snapshot of a different persistence id, with `latest-snapshot-batching` off (separate) and on (batched, `parallelism = 8`, `batch-size = 25`). 1,000 persistence ids with 3 snapshots of 2,000 bytes each. Mean of 20 iterations, one run, December 30th, 2026.
 
 ```
@@ -225,7 +227,7 @@ Batching can be slower when there are only slightly more readers than `paralleli
 
 ### Choosing `parallelism`
 
-Batched time in ms for different values of `latest-snapshot-batching.parallelism`, on the same machine. Separate is the mean of the three runs. SQLite always uses 1.
+Batched time in ms for different values of `latest-snapshot-batching.parallelism`, on the same machine. Separate is the mean of the three runs. SQLite uses 1 by default and is not included.
 
 | Database   | Readers | Separate | 8        | 16       | 32   |
 |:-----------|--------:|---------:|---------:|---------:|-----:|

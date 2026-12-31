@@ -42,10 +42,10 @@ namespace Akka.Persistence.Sql.Benchmarks.SnapshotLoad
             set => Set("PAYLOAD_BYTES", value.ToString());
         }
 
-        public static int Parallelism
+        public static string Parallelism
         {
-            get => int.Parse(Get("PARALLELISM", "8"));
-            set => Set("PARALLELISM", value.ToString());
+            get => Get("PARALLELISM", "auto");
+            set => Set("PARALLELISM", value);
         }
 
         public static string ConnectionsFile
@@ -85,7 +85,7 @@ namespace Akka.Persistence.Sql.Benchmarks.SnapshotLoad
                         SnapshotLoadSettings.PersistenceIds = int.Parse(args[++i]);
                         break;
                     case "--parallelism":
-                        SnapshotLoadSettings.Parallelism = int.Parse(args[++i]);
+                        SnapshotLoadSettings.Parallelism = args[++i];
                         break;
                     case "--artifacts":
                         artifacts = Path.GetFullPath(args[++i]);

@@ -47,6 +47,11 @@ namespace Akka.Persistence.Sql.Tests
         /// </summary>
         protected virtual string? TurkishCollationSql => null;
 
+        /// <summary>
+        ///     Low, so that most readers have to wait and share a batch.
+        /// </summary>
+        protected virtual string Parallelism => "2";
+
         [Fact(DisplayName = "Concurrent readers should each get their own latest snapshot, or none")]
         public async Task ConcurrentReaders()
         {
@@ -113,7 +118,7 @@ namespace Akka.Persistence.Sql.Tests
             await Save(separate, "I", 1);
 
             // The Turkish dotless i is the lower case of I, which no culture independent comparison knows.
-            // The first two readers take both read slots, so the last two share a batch.
+            // With 4 readers and 2 read slots, the last two usually share a batch.
             var ids = new[] { "none", "other", "I", "\u0131" };
             Assert.Equal("I@1", await Read(separate, "\u0131"));
             for (var round = 0; round < 20; round++)
@@ -201,7 +206,7 @@ namespace Akka.Persistence.Sql.Tests
                           provider-name = "{{_container.ProviderName}}"
                           latest-snapshot-batching {
                               enabled = {{(batching ? "on" : "off")}}
-                              parallelism = 2
+                              parallelism = {{Parallelism}}
                           }
                           """)
                     .WithFallback(SqlPersistence.DefaultSnapshotConfiguration));

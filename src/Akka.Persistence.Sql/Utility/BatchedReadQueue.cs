@@ -20,22 +20,29 @@ namespace Akka.Persistence.Sql.Utility
     /// </summary>
     /// <remarks>
     ///     A request is read immediately while fewer than <c>parallelism</c> reads are running, so an idle
-    ///     queue adds no waiting time. Requests that arrive while all reads are busy are collected into the
-    ///     next batch. At most <c>parallelism</c> connections are therefore in use at any time.
+    ///     queue adds no waiting time. Requests that are waiting when a read starts are combined, see
+    ///     <see cref="FairShareBatchReader{TKey,TRequest}"/>. At most <c>parallelism</c> connections are therefore in
+    ///     use at any time. A request never joins a read that is already running, because its result could be outdated.
     /// </remarks>
     internal sealed class BatchedReadQueue<TKey, TResult> : IDisposable
         where TKey : notnull
         where TResult : class
     {
+        private readonly FairShareBatchReader<TKey, Request> _batches;
         private readonly Func<IReadOnlyList<TKey>, CancellationToken, Task<IReadOnlyDictionary<TKey, TResult>>> _read;
         private readonly Channel<Request> _requests;
         private readonly CancellationToken _shutdownToken;
         private readonly Task _terminated;
 
         /// <param name="parallelism">Maximum number of reads running at the same time.</param>
-        /// <param name="maxBatchSize">Maximum number of requests answered by one read.</param>
+        /// <param name="maxBatchSize">Maximum number of distinct keys in one read.</param>
         /// <param name="read">
         ///     Reads the given distinct keys. Keys missing from the returned dictionary have no result.
+        /// </param>
+        /// <param name="offloadReads">
+        ///     If true, reads start on the thread pool. If false, they start inside the stream, where a read that does
+        ///     not run asynchronously holds up all others. In that case <paramref name="parallelism"/> should be 1,
+        ///     or the waiting requests are divided over reads that can not run at the same time.
         /// </param>
         /// <param name="materializer">Runs the stream that forms the batches.</param>
         /// <param name="shutdownToken">Cancels all running reads and waiting callers.</param>
@@ -43,6 +50,7 @@ namespace Akka.Persistence.Sql.Utility
             int parallelism,
             int maxBatchSize,
             Func<IReadOnlyList<TKey>, CancellationToken, Task<IReadOnlyDictionary<TKey, TResult>>> read,
+            bool offloadReads,
             IMaterializer materializer,
             CancellationToken shutdownToken)
         {
@@ -50,18 +58,15 @@ namespace Akka.Persistence.Sql.Utility
             _shutdownToken = shutdownToken;
             _requests = Channel.CreateUnbounded<Request>(new UnboundedChannelOptions { SingleReader = true });
 
-            _terminated = Source.ChannelReader(_requests.Reader)
-                .Batch(
-                    maxBatchSize,
-                    first => new List<Request> { first },
-                    (batch, request) =>
-                    {
-                        batch.Add(request);
-                        return batch;
-                    })
-                // Task.Run: some drivers (Microsoft.Data.Sqlite) complete "async" calls synchronously, which
-                // would run every read one after another inside the stream's actor and never form a batch.
-                .SelectAsyncUnordered(parallelism, batch => Task.Run(() => RunBatch(batch)))
+            _batches = new FairShareBatchReader<TKey, Request>(
+                _requests.Reader,
+                static request => request.Key,
+                static request => request.CancellationToken.IsCancellationRequested,
+                parallelism,
+                maxBatchSize);
+
+            _terminated = Source.ChannelReader<List<Request>>(_batches)
+                .SelectAsyncUnordered(parallelism, batch => offloadReads ? Task.Run(() => RunBatch(batch)) : RunBatch(batch))
                 .WatchTermination(Keep.Right)
                 .To(Sink.Ignore<Done>())
                 .Run(materializer);
@@ -99,11 +104,6 @@ namespace Akka.Persistence.Sql.Utility
 
         private async Task<Done> RunBatch(List<Request> batch)
         {
-            // Callers of cancelled requests have already been released by ReadAsync.
-            batch.RemoveAll(static request => request.CancellationToken.IsCancellationRequested);
-            if (batch.Count == 0)
-                return Done.Instance;
-
             try
             {
                 var results = await ReadBatchWithRetry(batch);
@@ -114,6 +114,11 @@ namespace Akka.Persistence.Sql.Utility
             {
                 foreach (var request in batch)
                     request.Fail(e);
+            }
+            finally
+            {
+                // Before the stream asks for the next batch, which depends on the number of running reads.
+                _batches.BatchFinished();
             }
 
             return Done.Instance;

@@ -60,7 +60,9 @@ namespace Akka.Persistence.Sql.Tests.Settings
             var defaults = _defaultConfig.GetConfig("akka.persistence.snapshot-store.sql");
             var batching = new SnapshotConfig(defaults).LatestSnapshotBatching;
             Assert.True(batching.Enabled);
-            Assert.Equal(8, batching.Parallelism);
+            Assert.Null(batching.Parallelism);
+            Assert.Equal(1, batching.ParallelismFor(isSqlite: true));
+            Assert.Equal(8, batching.ParallelismFor(isSqlite: false));
             Assert.Equal(25, batching.BatchSize);
 
             var custom = ConfigurationFactory
@@ -69,12 +71,19 @@ namespace Akka.Persistence.Sql.Tests.Settings
             batching = new SnapshotConfig(custom).WithDataOptions(new DataOptions()).LatestSnapshotBatching;
             Assert.False(batching.Enabled);
             Assert.Equal(3, batching.Parallelism);
+            Assert.Equal(3, batching.ParallelismFor(isSqlite: true));
+            Assert.Equal(3, batching.ParallelismFor(isSqlite: false));
             Assert.Equal(7, batching.BatchSize);
 
             var invalid = ConfigurationFactory
                 .ParseString("latest-snapshot-batching.parallelism = 0")
                 .WithFallback(defaults);
             Assert.Throws<ArgumentOutOfRangeException>(() => new SnapshotConfig(invalid));
+
+            invalid = ConfigurationFactory
+                .ParseString("latest-snapshot-batching.parallelism = many")
+                .WithFallback(defaults);
+            Assert.Throws<ArgumentException>(() => new SnapshotConfig(invalid));
         }
 
         [Fact(DisplayName = "Default snapshot config should contain default values")]
