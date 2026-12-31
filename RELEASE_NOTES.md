@@ -1,3 +1,20 @@
+#### 1.5.77 December 30th 2026 ####
+
+**Journal recovery after a node move**
+
+* [Persist the actor's writer UUID on journal rows](https://github.com/akkadotnet/Akka.Persistence.Sql/pull/657). An entity or a persistent shard coordinator can move from node A to node B and back to A while node A stays up. The journal used to stamp all rows from A with the same UUID, so the default replay filter could discard valid events written after the move back. New writes store the persistent actor's writer UUID. The database schema is unchanged.
+* **Recovering existing data.** Upgrading does not rewrite writer UUIDs already stored in the journal. In a SQLite test with legacy writer UUIDs, the default filter dropped the fourth event. Both `warn` and `off` replayed all four events in order. During controlled recovery of a confirmed case, use `akka.persistence.journal.sql.replay-filter.mode = warn` on the affected journal so replay keeps the events and logs warnings. Check that those warnings came from node moves, since `warn` also lets events from genuine writer conflicts through. A snapshot saved from incomplete state requires separate recovery because replay starts after that snapshot.
+
+**Akka.NET and Akka.Hosting**
+
+* [Upgrade Akka.NET and Akka.Hosting to 1.5.77](https://github.com/akkadotnet/Akka.Persistence.Sql/pull/661). Review the [Akka.NET 1.5.77 release notes](https://github.com/akkadotnet/akka.net/releases/tag/1.5.77) for changes to coordinated shutdown exit codes, persistence health-check status and Hosting configuration behavior.
+
+**Build and documentation**
+
+* [Fix restore warnings on the 1.5 branch](https://github.com/akkadotnet/Akka.Persistence.Sql/pull/629) by removing the duplicate FluentAssertions version entry and updating the Microsoft.Data.Sqlite packages to resolve SQLitePCLRaw 2.1.13.
+* [Document supported queries](https://github.com/akkadotnet/Akka.Persistence.Sql/pull/659), including offsets, ordering gaps and how each current query completes.
+* [Document tagged write batching](https://github.com/akkadotnet/Akka.Persistence.Sql/pull/660), including the default SQLite parameter limit before and after SQLite 3.32.0.
+
 #### 1.5.73 November 2nd 2026 ####
 
 **Akka.NET 1.5.73 and Microsoft.Extensions 9.0**
