@@ -42,6 +42,12 @@ namespace Akka.Persistence.Sql.Benchmarks.SnapshotLoad
             set => Set("PAYLOAD_BYTES", value.ToString());
         }
 
+        public static int Parallelism
+        {
+            get => int.Parse(Get("PARALLELISM", "8"));
+            set => Set("PARALLELISM", value.ToString());
+        }
+
         public static string ConnectionsFile
         {
             get => Get("CONNECTIONS_FILE", "connections.md");
@@ -56,7 +62,7 @@ namespace Akka.Persistence.Sql.Benchmarks.SnapshotLoad
     }
 
     /// <summary>
-    ///     <c>snapshot-load [databases...] [--quick] [--payload-bytes n] [--persistence-ids n] [--artifacts dir]</c>
+    ///     <c>snapshot-load [databases...] [--quick] [--payload-bytes n] [--persistence-ids n] [--parallelism n] [--artifacts dir]</c>
     /// </summary>
     internal static class SnapshotLoadCommand
     {
@@ -77,6 +83,9 @@ namespace Akka.Persistence.Sql.Benchmarks.SnapshotLoad
                         break;
                     case "--persistence-ids":
                         SnapshotLoadSettings.PersistenceIds = int.Parse(args[++i]);
+                        break;
+                    case "--parallelism":
+                        SnapshotLoadSettings.Parallelism = int.Parse(args[++i]);
                         break;
                     case "--artifacts":
                         artifacts = Path.GetFullPath(args[++i]);

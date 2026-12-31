@@ -23,6 +23,7 @@ dotnet run -c Release -- snapshot-load [databases] [options]
 | `--quick` | off | Fewer and shorter iterations. Used in CI, too noisy to compare small differences |
 | `--payload-bytes n` | 2000 | Size of a snapshot |
 | `--persistence-ids n` | 1000 | Number of persistence ids, each with 3 snapshots |
+| `--parallelism n` | 8 | `latest-snapshot-batching.parallelism`. SQLite always uses 1 |
 | `--artifacts dir` | `BenchmarkDotNet.Artifacts` | Where to write the results |
 
 To use a running server instead of a container, set `AKKA_PERSISTENCE_SQL_BENCH_POSTGRESQL` (or `_SQLSERVER`, `_MYSQL`, `_SQLITE`) to its connection string. The database has to exist, and the server has to allow more than 100 connections. The benchmark drops and creates the table `snapshot_load_benchmark` in it.

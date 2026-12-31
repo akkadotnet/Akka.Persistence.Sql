@@ -223,4 +223,21 @@ PostgreSQL and SQL Server 2022 run in Docker on the same machine, SQLite uses a 
 
 Batching can be slower when there are only slightly more readers than `parallelism`, as with 16 readers on PostgreSQL. The first 8 reads run alone, and the others have to wait for one of them to finish.
 
+### Choosing `parallelism`
+
+Batched time in ms for different values of `latest-snapshot-batching.parallelism`, on the same machine. Separate is the mean of the three runs. SQLite always uses 1.
+
+| Database   | Readers | Separate | 8        | 16       | 32   |
+|:-----------|--------:|---------:|---------:|---------:|-----:|
+| PostgreSQL | 1       | 1.02     | 1.02     | 1.03     | 1.04 |
+| PostgreSQL | 16      | 2.75     | 3.11     | 2.12     | 2.10 |
+| PostgreSQL | 50      | 6.80     | **3.65** | 3.97     | 4.17 |
+| PostgreSQL | 256     | 32.3     | 7.01     | **5.97** | 7.50 |
+| SQL Server | 1       | 1.63     | 1.61     | 1.64     | 1.65 |
+| SQL Server | 16      | 10.9     | 4.23     | 3.54     | 3.59 |
+| SQL Server | 50      | 31.9     | **5.11** | 6.05     | 7.49 |
+| SQL Server | 256     | 161      | 10.2     | **9.05** | 11.5 |
+
+The default of 8 is the fastest with 50 readers, the default limit of concurrent recoveries, and uses the fewest connections. 16 can be better if many more actors recover at the same time. 32 had no advantage.
+
 To run this benchmark, see the README of the `Akka.Persistence.Sql.Benchmarks` project.

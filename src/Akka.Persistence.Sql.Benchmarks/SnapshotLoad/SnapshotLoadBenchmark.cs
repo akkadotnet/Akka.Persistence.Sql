@@ -101,6 +101,7 @@ namespace Akka.Persistence.Sql.Benchmarks.SnapshotLoad
                               provider-name = "{{database.Provider}}"
                               default.snapshot.table-name = "{{TableName}}"
                               latest-snapshot-batching.enabled = {{(batching ? "on" : "off")}}
+                              latest-snapshot-batching.parallelism = {{SnapshotLoadSettings.Parallelism}}
                           }
                       }
                       """)
