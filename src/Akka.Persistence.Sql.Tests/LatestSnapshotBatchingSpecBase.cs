@@ -17,6 +17,7 @@ using Akka.Persistence.Sql.Config;
 using Akka.Persistence.Sql.Db;
 using Akka.Persistence.Sql.Snapshot;
 using Akka.Persistence.Sql.Tests.Common.Containers;
+using Akka.Persistence.Sql.Utility;
 using Akka.Streams;
 using LinqToDB;
 using LinqToDB.Async;
@@ -84,6 +85,44 @@ namespace Akka.Persistence.Sql.Tests
 
             Assert.InRange(statements.Count, 1, 100);
             Assert.All(statements.Texts, sql => Assert.DoesNotContain("pid-", sql));
+        }
+
+        [Fact(DisplayName = "Batches of any size should only use a few different statements")]
+        public async Task StatementTexts()
+        {
+            var statements = new StatementRecorder();
+            using var dao = await CreateDao(statements);
+            var ids = Enumerable.Range(0, 60).Select(i => $"pid-{i}").ToArray();
+            foreach (var id in ids)
+                await Save(dao, id, 1);
+            statements.Clear();
+
+            for (var readers = 1; readers <= ids.Length; readers++)
+            {
+                var expected = ids.TakeLast(readers).ToArray();
+                Assert.Equal(expected.Select(id => $"{id}@1"), await Task.WhenAll(expected.Select(id => Read(dao, id))).WaitAsync(Deadline));
+            }
+
+            // 1, 2, 4, 8, 16 and 25 ids. LinqToDB only keeps 16 compiled queries that differ in the number of ids.
+            Assert.InRange(statements.Texts.Distinct().Count(), 2, 6);
+        }
+
+        [Fact(DisplayName = "Ids that are used to fill up batches should not affect other readers")]
+        public async Task UnusedIds()
+        {
+            using var dao = await CreateDao();
+            await Save(dao, $"{KeyFilter.UnusedKey}1", 1);
+            await Save(dao, $"{KeyFilter.UnusedKey}2", 1);
+            await Save(dao, "pid", 1);
+
+            for (var round = 0; round < 20; round++)
+            {
+                var ids = new[] { "none", "none-1", "none-2", "none-3", "none-4", "pid", $"{KeyFilter.UnusedKey}1" };
+                Assert.Equal(
+                    [null, null, null, null, null, "pid@1", $"{KeyFilter.UnusedKey}1@1"],
+                    await Task.WhenAll(ids.Select(id => Read(dao, id))).WaitAsync(Deadline));
+                Assert.Equal(new string?[5], await Task.WhenAll(ids.Take(5).Select(id => Read(dao, id))).WaitAsync(Deadline));
+            }
         }
 
         [Fact(DisplayName = "Batched readers should get the same snapshots as separate readers for ids the database compares loosely")]

@@ -326,7 +326,7 @@ namespace Akka.Persistence.Sql.Snapshot
             CancellationToken token)
         {
             var table = connection.GetTable<DateTimeSnapshotRow>();
-            var rows = await persistenceIds
+            var rows = await KeyFilter.PadToFixedSize(persistenceIds, _snapshotConfig.LatestSnapshotBatching.BatchSize)
                 .Select(
                     (persistenceId, index) => table
                         .Where(r => r.PersistenceId == persistenceId)
@@ -337,7 +337,8 @@ namespace Akka.Persistence.Sql.Snapshot
                 .ToListAsync(token);
 
             // The id of the row can be a different string than the requested id, depending on the collation.
-            foreach (var row in rows)
+            // An id that was only added to get a fixed number of ids could still have a snapshot.
+            foreach (var row in rows.Where(row => row.Index < persistenceIds.Count))
                 snapshots[persistenceIds[row.Index]] = () => _dateTimeSerializer.Deserialize(row.Row).Get();
         }
 
@@ -357,8 +358,9 @@ namespace Akka.Persistence.Sql.Snapshot
             CancellationToken token)
         {
             var table = connection.GetTable<LongSnapshotRow>();
+            var ids = KeyFilter.PadToFixedSize(persistenceIds, _snapshotConfig.LatestSnapshotBatching.BatchSize);
             var rows = await table
-                .Where(KeyFilter.AnyOf((LongSnapshotRow r) => r.PersistenceId, persistenceIds))
+                .Where(KeyFilter.AnyOf((LongSnapshotRow r) => r.PersistenceId, ids))
                 .GroupBy(r => r.PersistenceId)
                 .Select(g => new { PersistenceId = g.Key, SequenceNumber = g.Max(r => r.SequenceNumber) })
                 .Join(

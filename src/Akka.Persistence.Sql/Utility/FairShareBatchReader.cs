@@ -120,7 +120,8 @@ namespace Akka.Persistence.Sql.Utility
         {
             // At least 1, because the reader only asks for a batch that it can start.
             var free = Math.Max(1, _parallelism - Volatile.Read(ref _running));
-            var share = Math.Min(_maxBatchSize, (_waitingKeys.Count + free - 1) / free);
+            // Rounded up to a size that is used for queries anyway, instead of filling the rest with unused keys.
+            var share = KeyFilter.FixedSize(Math.Min(_maxBatchSize, (_waitingKeys.Count + free - 1) / free), _maxBatchSize);
 
             List<TRequest>? batch = null;
             while (share > 0 && _waitingKeys.TryDequeue(out var key))

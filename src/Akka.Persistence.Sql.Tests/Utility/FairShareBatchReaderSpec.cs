@@ -20,12 +20,13 @@ namespace Akka.Persistence.Sql.Tests.Utility
 
         private readonly Channel<Request> _channel = Channel.CreateUnbounded<Request>(new UnboundedChannelOptions { SingleReader = true });
 
-        [Theory(DisplayName = "A burst should be divided evenly over the free batches")]
+        [Theory(DisplayName = "A burst should be divided over the free batches, in sizes that are used for queries")]
         [InlineData(1, new[] { 1 })]
         [InlineData(3, new[] { 1, 1, 1 })]
         [InlineData(5, new[] { 2, 1, 1, 1 })]
+        [InlineData(9, new[] { 4, 2, 2, 1 })]
         [InlineData(16, new[] { 4, 4, 4, 4 })]
-        [InlineData(30, new[] { 8, 8, 7, 7 })]
+        [InlineData(30, new[] { 8, 8, 8, 6 })]
         [InlineData(100, new[] { 10, 10, 10, 10 })]
         public void Burst(int keys, int[] expected)
         {
@@ -55,8 +56,8 @@ namespace Akka.Persistence.Sql.Tests.Utility
 
             reader.BatchFinished();
             reader.BatchFinished();
-            Assert.Equal(["key-10", "key-11", "key-12"], Read(reader));
-            Assert.Equal(["key-13", "key-14"], Read(reader));
+            Assert.Equal(["key-10", "key-11", "key-12", "key-13"], Read(reader));
+            Assert.Equal(["key-14"], Read(reader));
         }
 
         [Fact(DisplayName = "Requests for a waiting key should join it without counting towards the batch size")]
