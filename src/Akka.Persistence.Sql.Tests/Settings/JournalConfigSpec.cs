@@ -11,7 +11,6 @@ using Akka.Persistence.Sql.Config;
 using Akka.Persistence.Sql.Extensions;
 using Akka.Persistence.Sql.Journal;
 using Akka.Persistence.Sql.Journal.Dao;
-using FluentAssertions;
 using Xunit;
 
 namespace Akka.Persistence.Sql.Tests.Settings
@@ -29,44 +28,47 @@ namespace Akka.Persistence.Sql.Tests.Settings
             var journal = _defaultConfig.GetConfig(
                 "akka.persistence.journal.sql");
 
-            journal.Should().NotBeNull();
+            Assert.NotNull(journal);
 
             var stringType = journal.GetString("class");
             var type = Type.GetType(stringType);
-            type.Should().Be(typeof(SqlWriteJournal));
+            Assert.Equal(typeof(SqlWriteJournal), type);
 
-            journal.GetString("plugin-dispatcher").Should().Be("akka.persistence.dispatchers.default-plugin-dispatcher");
-            journal.GetString("connection-string", "invalid").Should().BeNullOrEmpty();
-            journal.GetString("provider-name", "invalid").Should().BeNullOrEmpty();
-            journal.GetBoolean("delete-compatibility-mode").Should().BeFalse();
-            journal.GetString("table-mapping", "invalid").Should().Be("default");
-            journal.GetInt("buffer-size").Should().Be(5000);
-            journal.GetInt("batch-size").Should().Be(100);
-            journal.GetInt("db-round-trip-max-batch-size").Should().Be(1000);
-            journal.GetBoolean("prefer-parameters-on-multirow-insert").Should().BeFalse();
-            journal.GetInt("replay-batch-size").Should().Be(1000);
-            journal.GetInt("parallelism").Should().Be(3);
-            journal.GetInt("max-row-by-row-size").Should().Be(100);
-            journal.GetBoolean("use-clone-connection").Should().BeTrue();
-            journal.GetString("materializer-dispatcher", "invalid").Should().Be("akka.actor.default-dispatcher");
-            journal.GetString("serializer", "invalid").Should().BeNullOrEmpty();
-            journal.GetString("tag-separator", "invalid").Should().Be(";");
-            journal.GetString("dao", "invalid").Should().Be("Akka.Persistence.Sql.Journal.Dao.ByteArrayJournalDao, Akka.Persistence.Sql");
-            journal.GetBoolean("auto-initialize").Should().BeTrue();
-            journal.GetBoolean("warn-on-auto-init-fail").Should().BeTrue();
-            journal.GetIsolationLevel("read-isolation-level").Should().Be(IsolationLevel.Unspecified);
-            journal.GetIsolationLevel("write-isolation-level").Should().Be(IsolationLevel.Unspecified);
+            Assert.Equal("akka.persistence.dispatchers.default-plugin-dispatcher", journal.GetString("plugin-dispatcher"));
+            Assert.Empty(journal.GetString("connection-string", "invalid") ?? string.Empty);
+            Assert.Empty(journal.GetString("provider-name", "invalid") ?? string.Empty);
+            Assert.False(journal.GetBoolean("delete-compatibility-mode"));
+            Assert.Equal("default", journal.GetString("table-mapping", "invalid"));
+            Assert.Equal(5000, journal.GetInt("buffer-size"));
+            Assert.Equal(100, journal.GetInt("batch-size"));
+            Assert.Equal(1000, journal.GetInt("db-round-trip-max-batch-size"));
+            Assert.False(journal.GetBoolean("prefer-parameters-on-multirow-insert"));
+            Assert.Equal("off", journal.GetString("tagtable-asqueryable-insert-mode"));
+            Assert.Equal(5_000_000, journal.GetInt("tagtable-asqueryable-insert-sql-length-limit"));
+            Assert.Equal(0, journal.GetInt("tagtable-asqueryable-insert-max-parameters"));
+            Assert.Equal(1000, journal.GetInt("replay-batch-size"));
+            Assert.Equal(3, journal.GetInt("parallelism"));
+            Assert.Equal(100, journal.GetInt("max-row-by-row-size"));
+            Assert.True(journal.GetBoolean("use-clone-connection"));
+            Assert.Equal("akka.actor.default-dispatcher", journal.GetString("materializer-dispatcher", "invalid"));
+            Assert.Empty(journal.GetString("serializer", "invalid") ?? string.Empty);
+            Assert.Equal(";", journal.GetString("tag-separator", "invalid"));
+            Assert.Equal("Akka.Persistence.Sql.Journal.Dao.ByteArrayJournalDao, Akka.Persistence.Sql", journal.GetString("dao", "invalid"));
+            Assert.True(journal.GetBoolean("auto-initialize"));
+            Assert.True(journal.GetBoolean("warn-on-auto-init-fail"));
+            Assert.Equal(IsolationLevel.Unspecified, journal.GetIsolationLevel("read-isolation-level"));
+            Assert.Equal(IsolationLevel.Unspecified, journal.GetIsolationLevel("write-isolation-level"));
 
             var journalTables = journal.GetConfig("default");
-            journalTables.Should().NotBeNull();
-            journalTables.GetString("schema-name", "invalid").Should().BeNullOrEmpty();
+            Assert.NotNull(journalTables);
+            Assert.Empty(journalTables.GetString("schema-name", "invalid") ?? string.Empty);
 
             var journalTable = journalTables.GetConfig("journal");
-            journalTable.GetString("table-name", "invalid").Should().Be("journal");
-            journalTable.GetBoolean("use-writer-uuid-column").Should().BeTrue();
+            Assert.Equal("journal", journalTable.GetString("table-name", "invalid"));
+            Assert.True(journalTable.GetBoolean("use-writer-uuid-column"));
 
             var metadataTable = journalTables.GetConfig("metadata");
-            metadataTable.GetString("table-name", "invalid").Should().Be("journal_metadata");
+            Assert.Equal("journal_metadata", metadataTable.GetString("table-name", "invalid"));
         }
 
         [Fact(DisplayName = "Default journal config should contain default values")]
@@ -75,7 +77,7 @@ namespace Akka.Persistence.Sql.Tests.Settings
             var journalHocon = _defaultConfig.GetConfig(
                 "akka.persistence.journal.sql");
 
-            journalHocon.Should().NotBeNull();
+            Assert.NotNull(journalHocon);
 
             var journal = new JournalConfig(journalHocon);
 
@@ -86,28 +88,28 @@ namespace Akka.Persistence.Sql.Tests.Settings
             var journalTable = tableConfig.EventJournalTable;
             var metadataTable = tableConfig.MetadataTable;
 
-            tableConfig.SchemaName.Should().BeNullOrEmpty();
-            journalTable.Name.Should().Be("journal");
-            journalTable.UseWriterUuidColumn.Should().BeTrue();
-            metadataTable.Name.Should().Be("journal_metadata");
+            Assert.Empty(tableConfig.SchemaName ?? string.Empty);
+            Assert.Equal("journal", journalTable.Name);
+            Assert.True(journalTable.UseWriterUuidColumn);
+            Assert.Equal("journal_metadata", metadataTable.Name);
 
             // assert default journal column names
             var journalColumns = journalTable.ColumnNames;
-            journalColumns.Ordering.Should().Be("ordering");
-            journalColumns.Deleted.Should().Be("deleted");
-            journalColumns.PersistenceId.Should().Be("persistence_id");
-            journalColumns.SequenceNumber.Should().Be("sequence_number");
-            journalColumns.Created.Should().Be("created");
-            journalColumns.Tags.Should().Be("tags");
-            journalColumns.Message.Should().Be("message");
-            journalColumns.Identifier.Should().Be("identifier");
-            journalColumns.Manifest.Should().Be("manifest");
-            journalColumns.WriterUuid.Should().Be("writer_uuid");
+            Assert.Equal("ordering", journalColumns.Ordering);
+            Assert.Equal("deleted", journalColumns.Deleted);
+            Assert.Equal("persistence_id", journalColumns.PersistenceId);
+            Assert.Equal("sequence_number", journalColumns.SequenceNumber);
+            Assert.Equal("created", journalColumns.Created);
+            Assert.Equal("tags", journalColumns.Tags);
+            Assert.Equal("message", journalColumns.Message);
+            Assert.Equal("identifier", journalColumns.Identifier);
+            Assert.Equal("manifest", journalColumns.Manifest);
+            Assert.Equal("writer_uuid", journalColumns.WriterUuid);
 
             // assert default metadata column names
             var metaColumns = metadataTable.ColumnNames;
-            metaColumns.PersistenceId.Should().Be("persistence_id");
-            metaColumns.SequenceNumber.Should().Be("sequence_number");
+            Assert.Equal("persistence_id", metaColumns.PersistenceId);
+            Assert.Equal("sequence_number", metaColumns.SequenceNumber);
         }
 
         [Fact(DisplayName = "Journal config with SqlServer compatibility should contain correct column names")]
@@ -118,7 +120,7 @@ namespace Akka.Persistence.Sql.Tests.Settings
                 .WithFallback(_defaultConfig)
                 .GetConfig("akka.persistence.journal.sql");
 
-            journalHocon.Should().NotBeNull();
+            Assert.NotNull(journalHocon);
 
             var journal = new JournalConfig(journalHocon);
 
@@ -129,27 +131,27 @@ namespace Akka.Persistence.Sql.Tests.Settings
             var journalTable = tableConfig.EventJournalTable;
             var metadataTable = tableConfig.MetadataTable;
 
-            tableConfig.SchemaName.Should().Be("dbo");
-            journalTable.Name.Should().Be("EventJournal");
-            journalTable.UseWriterUuidColumn.Should().BeFalse();
-            metadataTable.Name.Should().Be("Metadata");
+            Assert.Equal("dbo", tableConfig.SchemaName);
+            Assert.Equal("EventJournal", journalTable.Name);
+            Assert.False(journalTable.UseWriterUuidColumn);
+            Assert.Equal("Metadata", metadataTable.Name);
 
             // assert default journal column names
             var journalColumns = journalTable.ColumnNames;
-            journalColumns.Ordering.Should().Be("Ordering");
-            journalColumns.Deleted.Should().Be("IsDeleted");
-            journalColumns.PersistenceId.Should().Be("PersistenceId");
-            journalColumns.SequenceNumber.Should().Be("SequenceNr");
-            journalColumns.Created.Should().Be("Timestamp");
-            journalColumns.Tags.Should().Be("Tags");
-            journalColumns.Message.Should().Be("Payload");
-            journalColumns.Identifier.Should().Be("SerializerId");
-            journalColumns.Manifest.Should().Be("Manifest");
+            Assert.Equal("Ordering", journalColumns.Ordering);
+            Assert.Equal("IsDeleted", journalColumns.Deleted);
+            Assert.Equal("PersistenceId", journalColumns.PersistenceId);
+            Assert.Equal("SequenceNr", journalColumns.SequenceNumber);
+            Assert.Equal("Timestamp", journalColumns.Created);
+            Assert.Equal("Tags", journalColumns.Tags);
+            Assert.Equal("Payload", journalColumns.Message);
+            Assert.Equal("SerializerId", journalColumns.Identifier);
+            Assert.Equal("Manifest", journalColumns.Manifest);
 
             // assert default metadata column names
             var metaColumns = metadataTable.ColumnNames;
-            metaColumns.PersistenceId.Should().Be("PersistenceId");
-            metaColumns.SequenceNumber.Should().Be("SequenceNr");
+            Assert.Equal("PersistenceId", metaColumns.PersistenceId);
+            Assert.Equal("SequenceNr", metaColumns.SequenceNumber);
         }
 
         [Fact(DisplayName = "Journal config with Sqlite compatibility should contain correct column names")]
@@ -160,7 +162,7 @@ namespace Akka.Persistence.Sql.Tests.Settings
                 .WithFallback(_defaultConfig)
                 .GetConfig("akka.persistence.journal.sql");
 
-            journalHocon.Should().NotBeNull();
+            Assert.NotNull(journalHocon);
 
             var journal = new JournalConfig(journalHocon);
 
@@ -169,29 +171,29 @@ namespace Akka.Persistence.Sql.Tests.Settings
 
             var tableConfig = journal.TableConfig;
             var journalTable = tableConfig.EventJournalTable;
-            journalTable.UseWriterUuidColumn.Should().BeFalse();
+            Assert.False(journalTable.UseWriterUuidColumn);
             var metadataTable = tableConfig.MetadataTable;
 
-            tableConfig.SchemaName.Should().BeNullOrEmpty();
-            journalTable.Name.Should().Be("event_journal");
-            metadataTable.Name.Should().Be("journal_metadata");
+            Assert.Empty(tableConfig.SchemaName ?? string.Empty);
+            Assert.Equal("event_journal", journalTable.Name);
+            Assert.Equal("journal_metadata", metadataTable.Name);
 
             // assert default journal column names
             var journalColumns = journalTable.ColumnNames;
-            journalColumns.Ordering.Should().Be("ordering");
-            journalColumns.Deleted.Should().Be("is_deleted");
-            journalColumns.PersistenceId.Should().Be("persistence_id");
-            journalColumns.SequenceNumber.Should().Be("sequence_nr");
-            journalColumns.Created.Should().Be("timestamp");
-            journalColumns.Tags.Should().Be("tags");
-            journalColumns.Message.Should().Be("payload");
-            journalColumns.Identifier.Should().Be("serializer_id");
-            journalColumns.Manifest.Should().Be("manifest");
+            Assert.Equal("ordering", journalColumns.Ordering);
+            Assert.Equal("is_deleted", journalColumns.Deleted);
+            Assert.Equal("persistence_id", journalColumns.PersistenceId);
+            Assert.Equal("sequence_nr", journalColumns.SequenceNumber);
+            Assert.Equal("timestamp", journalColumns.Created);
+            Assert.Equal("tags", journalColumns.Tags);
+            Assert.Equal("payload", journalColumns.Message);
+            Assert.Equal("serializer_id", journalColumns.Identifier);
+            Assert.Equal("manifest", journalColumns.Manifest);
 
             // assert default metadata column names
             var metaColumns = metadataTable.ColumnNames;
-            metaColumns.PersistenceId.Should().Be("persistence_id");
-            metaColumns.SequenceNumber.Should().Be("sequence_nr");
+            Assert.Equal("persistence_id", metaColumns.PersistenceId);
+            Assert.Equal("sequence_nr", metaColumns.SequenceNumber);
         }
 
         [Fact(DisplayName = "Journal config with PostgreSql compatibility should contain correct column names")]
@@ -202,7 +204,7 @@ namespace Akka.Persistence.Sql.Tests.Settings
                 .WithFallback(_defaultConfig)
                 .GetConfig("akka.persistence.journal.sql");
 
-            journalHocon.Should().NotBeNull();
+            Assert.NotNull(journalHocon);
 
             var journal = new JournalConfig(journalHocon);
 
@@ -213,27 +215,27 @@ namespace Akka.Persistence.Sql.Tests.Settings
             var journalTable = tableConfig.EventJournalTable;
             var metadataTable = tableConfig.MetadataTable;
 
-            tableConfig.SchemaName.Should().Be("public");
-            journalTable.Name.Should().Be("event_journal");
-            journalTable.UseWriterUuidColumn.Should().BeFalse();
-            metadataTable.Name.Should().Be("metadata");
+            Assert.Equal("public", tableConfig.SchemaName);
+            Assert.Equal("event_journal", journalTable.Name);
+            Assert.False(journalTable.UseWriterUuidColumn);
+            Assert.Equal("metadata", metadataTable.Name);
 
             // assert default journal column names
             var journalColumns = journalTable.ColumnNames;
-            journalColumns.Ordering.Should().Be("ordering");
-            journalColumns.Deleted.Should().Be("is_deleted");
-            journalColumns.PersistenceId.Should().Be("persistence_id");
-            journalColumns.SequenceNumber.Should().Be("sequence_nr");
-            journalColumns.Created.Should().Be("created_at");
-            journalColumns.Tags.Should().Be("tags");
-            journalColumns.Message.Should().Be("payload");
-            journalColumns.Identifier.Should().Be("serializer_id");
-            journalColumns.Manifest.Should().Be("manifest");
+            Assert.Equal("ordering", journalColumns.Ordering);
+            Assert.Equal("is_deleted", journalColumns.Deleted);
+            Assert.Equal("persistence_id", journalColumns.PersistenceId);
+            Assert.Equal("sequence_nr", journalColumns.SequenceNumber);
+            Assert.Equal("created_at", journalColumns.Created);
+            Assert.Equal("tags", journalColumns.Tags);
+            Assert.Equal("payload", journalColumns.Message);
+            Assert.Equal("serializer_id", journalColumns.Identifier);
+            Assert.Equal("manifest", journalColumns.Manifest);
 
             // assert default metadata column names
             var metaColumns = metadataTable.ColumnNames;
-            metaColumns.PersistenceId.Should().Be("persistence_id");
-            metaColumns.SequenceNumber.Should().Be("sequence_nr");
+            Assert.Equal("persistence_id", metaColumns.PersistenceId);
+            Assert.Equal("sequence_nr", metaColumns.SequenceNumber);
         }
 
         [Fact(DisplayName = "Journal config with MySql compatibility should contain correct column names")]
@@ -244,7 +246,7 @@ namespace Akka.Persistence.Sql.Tests.Settings
                 .WithFallback(_defaultConfig)
                 .GetConfig("akka.persistence.journal.sql");
 
-            journalHocon.Should().NotBeNull();
+            Assert.NotNull(journalHocon);
 
             var journal = new JournalConfig(journalHocon);
 
@@ -255,56 +257,59 @@ namespace Akka.Persistence.Sql.Tests.Settings
             var journalTable = tableConfig.EventJournalTable;
             var metadataTable = tableConfig.MetadataTable;
 
-            tableConfig.SchemaName.Should().BeNullOrEmpty();
-            journalTable.Name.Should().Be("event_journal");
-            journalTable.UseWriterUuidColumn.Should().BeFalse();
-            metadataTable.Name.Should().Be("metadata");
+            Assert.Empty(tableConfig.SchemaName ?? string.Empty);
+            Assert.Equal("event_journal", journalTable.Name);
+            Assert.False(journalTable.UseWriterUuidColumn);
+            Assert.Equal("metadata", metadataTable.Name);
 
             // assert default journal column names
             var journalColumns = journalTable.ColumnNames;
-            journalColumns.Ordering.Should().Be("ordering");
-            journalColumns.Deleted.Should().Be("is_deleted");
-            journalColumns.PersistenceId.Should().Be("persistence_id");
-            journalColumns.SequenceNumber.Should().Be("sequence_nr");
-            journalColumns.Created.Should().Be("created_at");
-            journalColumns.Tags.Should().Be("tags");
-            journalColumns.Message.Should().Be("payload");
-            journalColumns.Identifier.Should().Be("serializer_id");
-            journalColumns.Manifest.Should().Be("manifest");
+            Assert.Equal("ordering", journalColumns.Ordering);
+            Assert.Equal("is_deleted", journalColumns.Deleted);
+            Assert.Equal("persistence_id", journalColumns.PersistenceId);
+            Assert.Equal("sequence_nr", journalColumns.SequenceNumber);
+            Assert.Equal("created_at", journalColumns.Created);
+            Assert.Equal("tags", journalColumns.Tags);
+            Assert.Equal("payload", journalColumns.Message);
+            Assert.Equal("serializer_id", journalColumns.Identifier);
+            Assert.Equal("manifest", journalColumns.Manifest);
 
             // assert default metadata column names
             var metaColumns = metadataTable.ColumnNames;
-            metaColumns.PersistenceId.Should().Be("persistence_id");
-            metaColumns.SequenceNumber.Should().Be("sequence_nr");
+            Assert.Equal("persistence_id", metaColumns.PersistenceId);
+            Assert.Equal("sequence_nr", metaColumns.SequenceNumber);
         }
 
         private static void AssertDefaultJournalConfig(JournalConfig journal)
         {
-            journal.ConnectionString.Should().BeNullOrEmpty();
-            journal.MaterializerDispatcher.Should().Be("akka.actor.default-dispatcher");
-            journal.ProviderName.Should().BeNullOrEmpty();
-            journal.UseSharedDb.Should().BeNullOrEmpty();
-            journal.UseCloneConnection.Should().BeTrue();
-            journal.DefaultSerializer.Should().BeNullOrEmpty();
-            journal.AutoInitialize.Should().BeTrue();
-            journal.WarnOnAutoInitializeFail.Should().BeTrue();
-            journal.ReadIsolationLevel.Should().Be(IsolationLevel.Unspecified);
-            journal.WriteIsolationLevel.Should().Be(IsolationLevel.Unspecified);
+            Assert.Empty(journal.ConnectionString ?? string.Empty);
+            Assert.Equal("akka.actor.default-dispatcher", journal.MaterializerDispatcher);
+            Assert.Empty(journal.ProviderName ?? string.Empty);
+            Assert.Empty(journal.UseSharedDb ?? string.Empty);
+            Assert.True(journal.UseCloneConnection);
+            Assert.Empty(journal.DefaultSerializer ?? string.Empty);
+            Assert.True(journal.AutoInitialize);
+            Assert.True(journal.WarnOnAutoInitializeFail);
+            Assert.Equal(IsolationLevel.Unspecified, journal.ReadIsolationLevel);
+            Assert.Equal(IsolationLevel.Unspecified, journal.WriteIsolationLevel);
 
             var pluginConfig = journal.PluginConfig;
-            pluginConfig.TagSeparator.Should().Be(";");
+            Assert.Equal(";", pluginConfig.TagSeparator);
             var daoType = Type.GetType(pluginConfig.Dao);
-            daoType.Should().Be(typeof(ByteArrayJournalDao));
+            Assert.Equal(typeof(ByteArrayJournalDao), daoType);
 
             var daoConfig = journal.DaoConfig;
-            daoConfig.BufferSize.Should().Be(5000);
-            daoConfig.BatchSize.Should().Be(100);
-            daoConfig.DbRoundTripBatchSize.Should().Be(1000);
-            daoConfig.PreferParametersOnMultiRowInsert.Should().BeFalse();
-            daoConfig.ReplayBatchSize.Should().Be(1000);
-            daoConfig.Parallelism.Should().Be(3);
-            daoConfig.MaxRowByRowSize.Should().Be(100);
-            daoConfig.SqlCommonCompatibilityMode.Should().BeFalse();
+            Assert.Equal(5000, daoConfig.BufferSize);
+            Assert.Equal(100, daoConfig.BatchSize);
+            Assert.Equal(1000, daoConfig.DbRoundTripBatchSize);
+            Assert.False(daoConfig.PreferParametersOnMultiRowInsert);
+            Assert.Equal(1000, daoConfig.ReplayBatchSize);
+            Assert.Equal(3, daoConfig.Parallelism);
+            Assert.Equal(100, daoConfig.MaxRowByRowSize);
+            Assert.False(daoConfig.SqlCommonCompatibilityMode);
+            Assert.Equal(TagTableQueryableInsertMode.Off, daoConfig.TagTableQueryableInsertMode);
+            Assert.Equal(5_000_000, daoConfig.AsQueryableInsertSqlLengthLimit);
+            Assert.Equal(0, daoConfig.AsQueryableInsertMaxParameters);
         }
     }
 }

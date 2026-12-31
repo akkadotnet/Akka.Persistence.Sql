@@ -4,43 +4,76 @@
 //  </copyright>
 // -----------------------------------------------------------------------
 
+using System;
 using Akka.Actor;
 using Akka.Hosting;
 using Akka.Persistence.Query;
 using Akka.Persistence.Sql.Query;
 using Akka.Persistence.Sql.Tests.Common.Containers;
+using Akka.Serialization;
 using Akka.Streams;
 using Akka.Streams.TestKit;
-using FluentAssertions;
 using LanguageExt.UnitsOfMeasure;
+using LinqToDB;
+using Microsoft.Extensions.Logging;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace Akka.Persistence.Sql.Hosting.Tests
 {
-    public class SqlEndToEndSpec : Akka.Hosting.TestKit.TestKit, IClassFixture<SqliteContainer>
+    public class SqlEndToEndSpec : SqlEndToEndSpecBase
+    {
+        public SqlEndToEndSpec(ITestOutputHelper output, SqliteContainer fixture)
+            : base(nameof(SqlEndToEndSpec), output, fixture)
+        {
+        }
+
+        protected override void ConfigureSqlPersistence(AkkaConfigurationBuilder builder)
+        {
+            builder.WithSqlPersistence(
+                connectionString: Fixture.ConnectionString,
+                providerName: Fixture.ProviderName);
+        }
+    }
+    
+    public class SqlDataOptionsEndToEndSpec : SqlEndToEndSpecBase
+    {
+        public SqlDataOptionsEndToEndSpec(ITestOutputHelper output, SqliteContainer fixture)
+            : base(nameof(SqlDataOptionsEndToEndSpec), output, fixture)
+        {
+        }
+
+        protected override void ConfigureSqlPersistence(AkkaConfigurationBuilder builder)
+        {
+            builder.WithSqlPersistence(new DataOptions()
+                .UseConnectionString(Fixture.ProviderName, Fixture.ConnectionString));
+        }
+    }
+    
+    public abstract class SqlEndToEndSpecBase : Akka.Hosting.TestKit.TestKit, IClassFixture<SqliteContainer>
     {
         private const string GetAll = "getAll";
         private const string Ack = "ACK";
         private const string SnapshotAck = "SnapACK";
         private const string PId = "ac1";
 
-        private readonly SqliteContainer _fixture;
+        protected readonly SqliteContainer Fixture;
 
-        public SqlEndToEndSpec(ITestOutputHelper output, SqliteContainer fixture) : base(nameof(SqlEndToEndSpec), output)
-            => _fixture = fixture;
+        protected SqlEndToEndSpecBase(string name, ITestOutputHelper output, SqliteContainer fixture) 
+            : base(name, output, logLevel: LogLevel.Debug)
+            => Fixture = fixture;
 
         protected override async Task BeforeTestStart()
         {
             await base.BeforeTestStart();
-            await _fixture.InitializeAsync();
+            await Fixture.InitializeAsync();
         }
 
         protected override void ConfigureAkka(AkkaConfigurationBuilder builder, IServiceProvider provider)
         {
-            builder.WithSqlPersistence(
-                    connectionString: _fixture.ConnectionString,
-                    providerName: _fixture.ProviderName)
+            builder.WithCustomSerializer("test-json", new[] { typeof(List<int>) }, system => new NewtonSoftJsonSerializer(system));
+            ConfigureSqlPersistence(builder);
+            
+            builder
                 .StartActors(
                     (system, registry) =>
                     {
@@ -49,10 +82,12 @@ namespace Akka.Persistence.Sql.Hosting.Tests
                     });
         }
 
+        protected abstract void ConfigureSqlPersistence(AkkaConfigurationBuilder builder);
+
         [Fact]
         public async Task Should_Start_ActorSystem_wth_Sql_Persistence()
         {
-            var timeout = 3.Seconds();
+            var timeout = TimeSpan.FromSeconds(3);
 
             // arrange
             var myPersistentActor = ActorRegistry.Get<MyPersistenceActor>();
@@ -66,19 +101,19 @@ namespace Akka.Persistence.Sql.Hosting.Tests
             var snapshot = await myPersistentActor.Ask<int[]>(GetAll, timeout);
 
             // assert
-            snapshot.Should().BeEquivalentTo(new[] { 1, 2 });
+            Assert.Equivalent(new[] { 1, 2 }, snapshot, strict: true);
 
             // kill + recreate actor with same PersistentId
             await myPersistentActor.GracefulStop(timeout);
             var myPersistentActor2 = Sys.ActorOf(Props.Create(() => new MyPersistenceActor(PId)));
 
             var snapshot2 = await myPersistentActor2.Ask<int[]>(GetAll, timeout);
-            snapshot2.Should().BeEquivalentTo(new[] { 1, 2 });
+            Assert.Equivalent(new[] { 1, 2 }, snapshot2, strict: true);
 
             // validate configs
             var config = Sys.Settings.Config;
-            config.GetString("akka.persistence.journal.plugin").Should().Be("akka.persistence.journal.sql");
-            config.GetString("akka.persistence.snapshot-store.plugin").Should().Be("akka.persistence.snapshot-store.sql");
+            Assert.Equal("akka.persistence.journal.sql", config.GetString("akka.persistence.journal.plugin"));
+            Assert.Equal("akka.persistence.snapshot-store.sql", config.GetString("akka.persistence.snapshot-store.plugin"));
 
             // validate that query is working
             var readJournal = Sys.ReadJournalFor<SqlReadJournal>("akka.persistence.query.journal.sql");

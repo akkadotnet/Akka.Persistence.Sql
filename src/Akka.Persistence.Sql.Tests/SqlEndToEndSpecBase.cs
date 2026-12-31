@@ -16,12 +16,10 @@ using Akka.Persistence.Sql.Tests.Common.Containers;
 using Akka.Streams;
 using Akka.Streams.TestKit;
 using Akka.TestKit;
-using Akka.TestKit.Xunit2;
-using Akka.TestKit.Xunit2.Internals;
-using FluentAssertions;
+using Akka.TestKit.Xunit;
+using Akka.TestKit.Xunit.Internals;
 using LanguageExt.UnitsOfMeasure;
 using Xunit;
-using Xunit.Abstractions;
 
 #nullable enable
 namespace Akka.Persistence.Sql.Tests
@@ -57,6 +55,8 @@ akka.persistence {
         }
     }
 }
+akka.actor.serialization-bindings."{{typeof(List<int>).AssemblyQualifiedName}}" = json
+akka.test.single-expect-default = 10s
 """;
 
         private const string GetAll = "getAll";
@@ -74,7 +74,7 @@ akka.persistence {
             _output = output;
         }
 
-        public async Task InitializeAsync()
+        public async ValueTask InitializeAsync()
         {
             await _fixture.InitializeAsync();
             
@@ -85,8 +85,16 @@ akka.persistence {
             _persistenceActor = Sys.ActorOf(Props.Create(() => new MyPersistenceActor(PId)), "persistence-actor-1");
         }
 
-        public Task DisposeAsync()
-            => Task.CompletedTask;
+        public async ValueTask DisposeAsync()
+        {
+            // Properly shut down the actor system to ensure all streams, actors, and materializers
+            // are terminated before the SQLite in-memory database connection is closed.
+            // Without this, there's a race condition where:
+            // 1. xUnit disposes SqliteContainer, closing the in-memory database
+            // 2. Actor system continues running, streams try to query
+            // 3. "no such table" or "Materializer has been shut down" errors occur
+            await Sys.Terminate();
+        }
 
         /// <summary>
         /// Initializes a new <see cref="TestOutputLogger"/> used to log messages.
@@ -111,7 +119,7 @@ akka.persistence {
         [Fact]
         public async Task Should_Start_ActorSystem_wth_Sql_Persistence()
         {
-            var timeout = 3.Seconds();
+            var timeout = TimeSpan.FromSeconds(3);
 
             // act
             _persistenceActor.Tell(1);
@@ -122,19 +130,19 @@ akka.persistence {
             var snapshot = await _persistenceActor.Ask<int[]>(GetAll, timeout);
 
             // assert
-            snapshot.Should().BeEquivalentTo(new[] { 1, 2 });
+            Assert.Equivalent(new[] { 1, 2 }, snapshot, strict: true);
 
             // kill + recreate actor with same PersistentId
             await _persistenceActor.GracefulStop(timeout);
             var myPersistentActor2 = Sys.ActorOf(Props.Create(() => new MyPersistenceActor(PId)), "persistence-actor-2");
 
             var snapshot2 = await myPersistentActor2.Ask<int[]>(GetAll, timeout);
-            snapshot2.Should().BeEquivalentTo(new[] { 1, 2 });
+            Assert.Equivalent(new[] { 1, 2 }, snapshot2, strict: true);
 
             // validate configs
             var config = Sys.Settings.Config;
-            config.GetString("akka.persistence.journal.plugin").Should().Be("akka.persistence.journal.sql");
-            config.GetString("akka.persistence.snapshot-store.plugin").Should().Be("akka.persistence.snapshot-store.sql");
+            Assert.Equal("akka.persistence.journal.sql", config.GetString("akka.persistence.journal.plugin"));
+            Assert.Equal("akka.persistence.snapshot-store.sql", config.GetString("akka.persistence.snapshot-store.plugin"));
 
             // validate that query is working
             var readJournal = Sys.ReadJournalFor<SqlReadJournal>("akka.persistence.query.journal.sql");

@@ -8,9 +8,7 @@ using System;
 using Akka.Configuration;
 using Akka.Persistence.Sql.Tests.Common.Containers;
 using Akka.Persistence.TCK.Journal;
-using FluentAssertions.Extensions;
 using Xunit;
-using Xunit.Abstractions;
 #if !DEBUG
 using Akka.Persistence.Sql.Tests.Common.Internal.Xunit;
 #endif
@@ -33,7 +31,7 @@ namespace Akka.Persistence.Sql.Tests.PostgreSql
 
         public static Configuration.Config Configuration(PostgreSqlContainer fixture)
         {
-            if (!fixture.InitializeDbAsync().Wait(10.Seconds()))
+            if (!fixture.InitializeDbAsync().Wait(TimeSpan.FromSeconds(10)))
                 throw new Exception("Failed to clean up database in 10 seconds");
 
             return ConfigurationFactory.ParseString(

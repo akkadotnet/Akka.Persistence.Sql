@@ -10,10 +10,13 @@ using System.Text;
 using Akka.Hosting;
 using Akka.Persistence.Hosting;
 using Akka.Persistence.Sql.Config;
+using Akka.Persistence.Sql.Journal;
+using Akka.Persistence.Sql.Query;
+using LinqToDB;
 
 namespace Akka.Persistence.Sql.Hosting
 {
-    public sealed class SqlJournalOptions : JournalOptions
+    public sealed class SqlJournalOptions : JournalOptions<SqlWriteJournal, SqlReadJournalProvider>
     {
         private static readonly Configuration.Config Default = SqlPersistence.DefaultJournalConfiguration;
         private static readonly Configuration.Config DefaultQuery = SqlPersistence.DefaultQueryConfiguration;
@@ -95,6 +98,76 @@ namespace Akka.Persistence.Sql.Hosting
 
         /// <summary>
         ///     <para>
+        ///         When <c>true</c> and <see cref="TagStorageMode"/> is set to <see cref="TagMode.TagTable"/>,
+        ///         uses <c>AsQueryable()</c> + <c>InsertWithOutputAsync()</c> for tag inserts instead of
+        ///         individual round-trips per event if provider supports it. This can significantly improve write throughput for
+        ///         tagged events on supported databases (SQL Server, PostgreSQL, SQLite).
+        ///     </para>
+        ///     <b>Default</b>: <c>false</c>
+        /// </summary>
+        [Obsolete("Use TagTableQueryableInsertMode instead. true maps to Inline, false maps to Off.")]
+        public bool? UseTagTableAsQueryableLiteralInsert
+        {
+            get => TagTableQueryableInsertMode switch
+            {
+                Config.TagTableQueryableInsertMode.Inline => true,
+                Config.TagTableQueryableInsertMode.Parameterized => true,
+                _ => false,
+            };
+            set => TagTableQueryableInsertMode = value is true
+                ? Config.TagTableQueryableInsertMode.Inline
+                : Config.TagTableQueryableInsertMode.Off;
+        }
+
+        /// <summary>
+        ///     <para>
+        ///         Controls which LinqToDB <c>AsQueryable()</c> strategy to use for the tag-table
+        ///         fast-path insert when <see cref="TagStorageMode"/> is <see cref="TagMode.TagTable"/>
+        ///         and the provider is SQL Server, PostgreSQL, or SQLite.
+        ///     </para>
+        ///     <list type="bullet">
+        ///         <item><see cref="TagTableQueryableInsertMode.Off"/> — disabled; standard BulkCopy path (default)</item>
+        ///         <item><see cref="TagTableQueryableInsertMode.Parameterized"/> — all values as SQL parameters; safe for large payloads</item>
+        ///         <item><see cref="TagTableQueryableInsertMode.Inline"/> — scalar values as SQL literals, byte-heavy columns parameterized via <c>Except()</c></item>
+        ///     </list>
+        ///     <b>Default</b>: <see cref="TagTableQueryableInsertMode.Off"/>
+        /// </summary>
+        public TagTableQueryableInsertMode? TagTableQueryableInsertMode { get; set; }
+
+        /// <summary>
+        ///     <para>
+        ///         Maximum SQL string length (in characters) for a single AsQueryable literal insert batch.
+        ///         When the accumulated SQL exceeds this limit, the batch is flushed to the database.
+        ///         Only effective when <see cref="UseTagTableAsQueryableLiteralInsert"/> is <c>true</c>.
+        ///     </para>
+        ///     <b>Default</b>: <c>5000000</c>
+        /// </summary>
+        /// <remarks>
+        /// You may want a smaller size depending on your database and your event payload size.
+        /// </remarks>
+        public int? AsQueryableInsertSqlLengthLimit { get; set; }
+
+        /// <summary>
+        ///     <para>
+        ///         Maximum number of parameters in a single AsQueryable journal insert command, and in
+        ///         the tag-table insert that follows it. Large atomic writes are split into several commands
+        ///         inside the same transaction. <c>0</c> uses LinqToDB's BulkCopy parameter limit for the
+        ///         provider (SQL Server 2099, SQLite 998, PostgreSQL 32766). A positive value replaces that
+        ///         limit, so it can also raise it.
+        ///     </para>
+        ///     <para>
+        ///         <b>Warning:</b> the value is not checked against what the database or driver accepts.
+        ///         If it is set above that limit, large writes fail at runtime with a database error
+        ///         (and the write is rolled back). SQL Server allows at most 2100 parameters per command,
+        ///         PostgreSQL 65535, and SQLite 32766 since 3.32.0 (999 before, or whatever
+        ///         SQLITE_MAX_VARIABLE_NUMBER the native library was built with).
+        ///     </para>
+        ///     <b>Default</b>: <c>0</c>
+        /// </summary>
+        public int? AsQueryableInsertMaxParameters { get; set; }
+
+        /// <summary>
+        ///     <para>
         ///         The isolation level of all database read query.
         ///     </para>
         ///     <para>
@@ -114,6 +187,48 @@ namespace Akka.Persistence.Sql.Hosting
         ///     </para>
         /// </summary>
         public IsolationLevel? WriteIsolationLevel { get; set; }
+        
+        /// <summary>
+        ///     <para>
+        ///         The custom <see cref="DataOptions"/> used for the connection to the database for both event writes and query reads.
+        ///         If not provided, <see cref="DataOptionsExtensions.UseConnectionString(LinqToDB.DataOptions,string,string)"/>
+        ///         will be used.
+        ///     </para>
+        ///     <para>
+        ///         If provided, you must give enough information for linq2db to connect to the database.
+        ///         This includes setting the connection string and provider name again, if needed in your use case.
+        ///     </para>
+        ///     <para>
+        ///         The following settings will be always overriden by Akka.Persistence.Sql:
+        ///         <list type="number">
+        ///             <item>
+        ///                 MappingSchema
+        ///             </item>
+        ///         </list>
+        ///     </para>
+        ///     <para>
+        ///         DataOptions documentation can be read
+        ///         <a href="https://linq2db.github.io/api/linq2db/LinqToDB.DataOptions.html">here</a>
+        ///     </para>
+        /// </summary>
+        public DataOptions? DataOptions { get; set; }
+        
+        /// <summary>
+        ///     <para>
+        ///         Determines how many queries are allowed to run in parallel at any given time
+        ///     </para>
+        ///     <b>Default</b>: 100
+        /// </summary>
+        public int? MaxConcurrentQueries { get; set; }
+        
+        /// <summary>
+        ///     <para>
+        ///         How long should a query request stays in queue when it is being throttled before
+        ///         signaling an operation timeout
+        ///     </para>
+        ///     <b>Default</b>: 3 seconds
+        /// </summary>
+        public TimeSpan? QueryThrottleTimeout { get; set; }
 
         protected override Configuration.Config InternalDefaultConfig => Default;
 
@@ -123,14 +238,22 @@ namespace Akka.Persistence.Sql.Hosting
         
         protected override StringBuilder Build(StringBuilder sb)
         {
-            if (string.IsNullOrWhiteSpace(ConnectionString))
-                throw new ArgumentNullException(nameof(ConnectionString), $"{nameof(ConnectionString)} can not be null or empty.");
+            if (DataOptions is null)
+            {
+                if (string.IsNullOrWhiteSpace(ConnectionString))
+                    throw new ArgumentNullException(nameof(ConnectionString), $"{nameof(ConnectionString)} can not be null or empty.");
 
-            if (string.IsNullOrWhiteSpace(ProviderName))
-                throw new ArgumentNullException(nameof(ProviderName), $"{nameof(ProviderName)} can not be null or empty.");
+                if (string.IsNullOrWhiteSpace(ProviderName))
+                    throw new ArgumentNullException(nameof(ProviderName), $"{nameof(ProviderName)} can not be null or empty.");
+            }
 
-            sb.AppendLine($"connection-string = {ConnectionString.ToHocon()}");
-            sb.AppendLine($"provider-name = {ProviderName.ToHocon()}");
+            sb.AppendLine($"plugin-id = {PluginId.ToHocon()}");
+            
+            if(ConnectionString is not null)
+                sb.AppendLine($"connection-string = {ConnectionString.ToHocon()}");
+            
+            if(ProviderName is not null)
+                sb.AppendLine($"provider-name = {ProviderName.ToHocon()}");
 
             if (DeleteCompatibilityMode is not null)
                 sb.AppendLine($"delete-compatibility-mode = {DeleteCompatibilityMode.ToHocon()}");
@@ -150,6 +273,15 @@ namespace Akka.Persistence.Sql.Hosting
             if (WriteIsolationLevel is not null)
                 sb.AppendLine($"write-isolation-level = {WriteIsolationLevel.ToHocon()}");
 
+            if (TagTableQueryableInsertMode is not null)
+                sb.AppendLine($"tagtable-asqueryable-insert-mode = {TagTableQueryableInsertMode.ToString()!.ToLowerInvariant().ToHocon()}");
+
+            if (AsQueryableInsertSqlLengthLimit is not null)
+                sb.AppendLine($"tagtable-asqueryable-insert-sql-length-limit = {AsQueryableInsertSqlLengthLimit.ToHocon()}");
+
+            if (AsQueryableInsertMaxParameters is not null)
+                sb.AppendLine($"tagtable-asqueryable-insert-max-parameters = {AsQueryableInsertMaxParameters.ToHocon()}");
+
             DatabaseOptions?.Build(sb);
 
             base.Build(sb);
@@ -165,8 +297,14 @@ namespace Akka.Persistence.Sql.Hosting
         private StringBuilder BuildQueryConfig(StringBuilder sb, string queryPluginId, string pluginId)
         {
             sb.Append(queryPluginId).AppendLine("{");
-            sb.AppendLine($"connection-string = {ConnectionString.ToHocon()}");
-            sb.AppendLine($"provider-name = {ProviderName.ToHocon()}");
+            sb.AppendLine($"plugin-id = {QueryPluginId.ToHocon()}");
+            
+            if(ConnectionString is not null)
+                sb.AppendLine($"connection-string = {ConnectionString.ToHocon()}");
+            
+            if(ProviderName is not null)
+                sb.AppendLine($"provider-name = {ProviderName.ToHocon()}");
+            
             sb.AppendLine($"write-plugin = {pluginId}");
                 
             if (DatabaseOptions is not null)
@@ -183,6 +321,12 @@ namespace Akka.Persistence.Sql.Hosting
 
             if (QueryRefreshInterval is not null)
                 sb.AppendLine($"refresh-interval = {QueryRefreshInterval.ToHocon()}");
+            
+            if(MaxConcurrentQueries is not null)
+                sb.AppendLine($"max-concurrent-queries = {MaxConcurrentQueries.ToHocon()}");
+            
+            if(QueryThrottleTimeout is not null)
+                sb.AppendLine($"query-throttle-timeout = {QueryThrottleTimeout.Value.ToHocon()}");
             
             sb.AppendLine($"serializer = {Serializer.ToHocon()}");
             

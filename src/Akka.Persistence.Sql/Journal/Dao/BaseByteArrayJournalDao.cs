@@ -5,6 +5,7 @@
 // -----------------------------------------------------------------------
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
@@ -18,10 +19,13 @@ using Akka.Persistence.Sql.Db;
 using Akka.Persistence.Sql.Extensions;
 using Akka.Persistence.Sql.Journal.Types;
 using Akka.Persistence.Sql.Serialization;
+using Akka.Persistence.Sql.Utility;
 using Akka.Streams;
 using Akka.Streams.Dsl;
+using Akka.Streams.Supervision;
 using LanguageExt;
 using LinqToDB;
+using LinqToDB.Async;
 using LinqToDB.Data;
 using static LanguageExt.Prelude;
 
@@ -31,6 +35,10 @@ namespace Akka.Persistence.Sql.Journal.Dao
     {
         private readonly Flow<JournalRow, Util.Try<ReplayCompletion>, NotUsed> _deserializeFlowMapped;
         private readonly TagMode _tagWriteMode;
+        private readonly TagTableQueryableInsertMode _tagTableQueryableInsertMode;
+        private static readonly ArrayPool<JournalRow> JournalRowPool = ArrayPool<JournalRow>.Shared;
+        private readonly int _journalInsertParametersPerRow;
+        private int _asQueryableInsertMaxParameters;
         protected readonly JournalConfig JournalConfig;
 
         protected readonly ILoggingAdapter Logger;
@@ -54,6 +62,14 @@ namespace Akka.Persistence.Sql.Journal.Dao
             Serializer = new ByteArrayJournalSerializer(config, serializer, config.PluginConfig.TagSeparator, selfUuid);
             _deserializeFlowMapped = Serializer.DeserializeFlow().Select(MessageWithBatchMapper());
             _tagWriteMode = JournalConfig.PluginConfig.TagMode;
+            // Resolve provider support from the actual connection: DataOptions can override the HOCON name.
+            _tagTableQueryableInsertMode =
+                _tagWriteMode == TagMode.TagTable
+                    ? JournalConfig.DaoConfig.TagTableQueryableInsertMode
+                    : TagTableQueryableInsertMode.Off;
+            _journalInsertParametersPerRow = JournalInsertParametersPerRow(
+                _tagTableQueryableInsertMode,
+                JournalConfig.TableConfig.EventJournalTable.UseWriterUuidColumn);
 
             // Due to C# rules we have to initialize WriteQueue here
             // Keeping it here vs init function prevents accidental moving of init
@@ -63,18 +79,19 @@ namespace Akka.Persistence.Sql.Journal.Dao
                 .BatchWeighted(
                     JournalConfig.DaoConfig.BatchSize,
                     cf => cf.Rows.Count,
-                    r => new WriteQueueSet(ImmutableList.Create(new[] { r.Tcs }), r.Rows),
+                    r => new WriteQueueSet(ImmutableList.Create([r.Tcs]), r.Rows, ImmutableList.Create([r.CancellationToken])),
                     (oldRows, newRows) =>
                         new WriteQueueSet(
                             oldRows.Tcs.Add(newRows.Tcs),
-                            oldRows.Rows.Concat(newRows.Rows)))
+                            oldRows.Rows.Concat(newRows.Rows),
+                            oldRows.CancellationTokens.Add(newRows.CancellationToken)))
                 .SelectAsync(
                     JournalConfig.DaoConfig.Parallelism,
                     async promisesAndRows =>
                     {
                         try
                         {
-                            await WriteJournalRows(promisesAndRows.Rows);
+                            await WriteJournalRows(promisesAndRows.Rows, promisesAndRows.CancellationTokens);
                             foreach (var taskCompletionSource in promisesAndRows.Tcs)
                                 taskCompletionSource.TrySetResult(NotUsed.Instance);
                         }
@@ -86,13 +103,17 @@ namespace Akka.Persistence.Sql.Journal.Dao
 
                         return NotUsed.Instance;
                     })
+                .AddAttributes(ActorAttributes.CreateSupervisionStrategy(Deciders.RestartingDecider))
                 .ToMaterialized(
                     Sink.Ignore<NotUsed>(),
                     Keep.Left).Run(Materializer);
         }
 
+        internal void CompleteWriteQueue() => WriteQueue.Complete();
+
         public async Task<IImmutableList<Exception>> AsyncWriteMessages(
             IEnumerable<AtomicWrite> messages,
+            CancellationToken cancellationToken,
             long timeStamp = 0)
         {
             var serializedTries = Serializer.Serialize(messages, timeStamp);
@@ -101,31 +122,47 @@ namespace Akka.Persistence.Sql.Journal.Dao
             var rows = Seq(FlattenListOfListsToList(serializedTries));
 
             // Wait for the write to go through. If Task fails, write will be captured as WriteMessagesFailure.
-            await QueueWriteJournalRows(rows);
+            await QueueWriteJournalRows(rows, cancellationToken);
 
             // If we get here, we build an ImmutableList containing our rejections.
             // These will be captured as WriteMessagesRejected
             return BuildWriteRejections(serializedTries);
         }
 
-        public async Task Delete(string persistenceId, long maxSequenceNr)
+        public async Task Delete(string persistenceId, long maxSequenceNr, CancellationToken cancellationToken)
         {
-            await ConnectionFactory.ExecuteWithTransactionAsync(
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, ShutdownToken);
+            long maxMarkedDeletion;
+
+            // no need to use transaction
+            await using (var connection = ConnectionFactory.GetConnection())
+            {
+                maxMarkedDeletion = await MaxMarkedForDeletionMaxPersistenceIdQuery(connection, persistenceId, maxSequenceNr).FirstOrDefaultAsync(cts.Token);
+            }
+
+            if (maxMarkedDeletion is 0)
+                return;
+            
+            await ConnectionFactory.ExecuteReplaySafeWithTransactionRetryAsync(
                 WriteIsolationLevel,
-                ShutdownToken,
+                cts.Token,
                 async (connection, token) =>
                 {
-                    await connection
-                        .GetTable<JournalRow>()
+                    var journalTable = connection.GetTable<JournalRow>();
+                    await journalTable
                         .Where(
                             r =>
                                 r.PersistenceId == persistenceId &&
-                                r.SequenceNumber <= maxSequenceNr)
+                                r.SequenceNumber == maxMarkedDeletion)
                         .Set(r => r.Deleted, true)
                         .UpdateAsync(token);
 
-                    var maxMarkedDeletion =
-                        await MaxMarkedForDeletionMaxPersistenceIdQuery(connection, persistenceId).FirstOrDefaultAsync(token);
+                    await journalTable
+                        .Where(
+                            r =>
+                                r.PersistenceId == persistenceId &&
+                                r.SequenceNumber < maxMarkedDeletion)
+                        .DeleteAsync(token);
 
                     if (JournalConfig.DaoConfig.SqlCommonCompatibilityMode)
                     {
@@ -144,19 +181,7 @@ namespace Akka.Persistence.Sql.Journal.Dao
                                     SequenceNumber = maxMarkedDeletion,
                                 },
                                 token: token);
-                    }
 
-                    await connection
-                        .GetTable<JournalRow>()
-                        .Where(
-                            r =>
-                                r.PersistenceId == persistenceId &&
-                                r.SequenceNumber <= maxSequenceNr &&
-                                r.SequenceNumber < maxMarkedDeletion)
-                        .DeleteAsync(token);
-
-                    if (JournalConfig.DaoConfig.SqlCommonCompatibilityMode)
-                    {
                         await connection
                             .GetTable<JournalMetaData>()
                             .Where(
@@ -172,11 +197,12 @@ namespace Akka.Persistence.Sql.Journal.Dao
                             .GetTable<JournalTagRow>()
                             .Where(
                                 r =>
-                                    r.SequenceNumber <= maxSequenceNr &&
+                                    r.SequenceNumber < maxMarkedDeletion &&
                                     r.PersistenceId == persistenceId)
                             .DeleteAsync(token);
                     }
-                });
+                },
+                Logger);
         }
 
         public async Task<Done> Update(string persistenceId, long sequenceNr, object payload)
@@ -209,63 +235,67 @@ namespace Akka.Persistence.Sql.Journal.Dao
             return Done.Instance;
         }
 
-        public async Task<long> HighestSequenceNr(string persistenceId, long fromSequenceNr)
+        public async Task<long> HighestSequenceNr(string persistenceId, long fromSequenceNr, CancellationToken cancellationToken)
         {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, ShutdownToken);
             return await ConnectionFactory.ExecuteWithTransactionAsync(
                 ReadIsolationLevel,
-                ShutdownToken,
+                cts.Token,
                 async (connection, token) => (await MaxSeqNumberForPersistenceIdQuery(connection, persistenceId, fromSequenceNr).MaxAsync(token))
                     .GetValueOrDefault(0));
         }
 
         /// <summary>
-        ///     This override is greedy since it is always called
-        ///     from within <see cref="BaseJournalDaoWithReadMessages.MessagesWithBatch" />
+        ///     The query runs when the returned source is materialized, and is cancelled if the materialized
+        ///     stream stops before it completes.
         /// </summary>
         /// <param name="persistenceId"></param>
         /// <param name="fromSequenceNr"></param>
         /// <param name="toSequenceNr"></param>
         /// <param name="max"></param>
         /// <returns></returns>
-        public override async Task<Source<Util.Try<ReplayCompletion>, NotUsed>> Messages(
+        public override Task<Source<Util.Try<ReplayCompletion>, NotUsed>> Messages(
             string persistenceId,
             long fromSequenceNr,
             long toSequenceNr,
             long max)
-        {
-            return await ConnectionFactory.ExecuteWithTransactionAsync(
-                ReadIsolationLevel,
-                ShutdownToken,
-                async (connection, token) =>
-                {
-                    IQueryable<JournalRow> query = connection
-                        .GetTable<JournalRow>()
-                        .Where(
-                            r =>
-                                r.PersistenceId == persistenceId &&
-                                r.SequenceNumber >= fromSequenceNr &&
-                                r.SequenceNumber <= toSequenceNr &&
-                                r.Deleted == false)
-                        .OrderBy(r => r.SequenceNumber);
+            => Task.FromResult(
+                AsyncSource<JournalRow>
+                    .FromEnumerable(
+                        this,
+                        async (dao, cancellationToken) =>
+                        {
+                            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, dao.ShutdownToken);
+                            return await dao.ConnectionFactory.ExecuteWithTransactionAsync(
+                                dao.ReadIsolationLevel,
+                                cts.Token,
+                                async (connection, token) =>
+                                {
+                                    IQueryable<JournalRow> query = connection
+                                        .GetTable<JournalRow>()
+                                        .Where(
+                                            r =>
+                                                r.PersistenceId == persistenceId &&
+                                                r.SequenceNumber >= fromSequenceNr &&
+                                                r.SequenceNumber <= toSequenceNr &&
+                                                r.Deleted == false)
+                                        .OrderBy(r => r.SequenceNumber);
 
-                    if (max <= int.MaxValue)
-                        query = query.Take((int)max);
+                                    if (max <= int.MaxValue)
+                                        query = query.Take((int)max);
 
-                    var source = await query.ToListAsync(token);
+                                    return await query.ToListAsync(token);
+                                });
+                        })
+                    .Via(_deserializeFlowMapped));
 
-                    return Source
-                        .From(source)
-                        .Via(_deserializeFlowMapped);
-                });
-        }
-
-        private async Task QueueWriteJournalRows(Seq<JournalRow> xs)
+        private async Task QueueWriteJournalRows(Seq<JournalRow> xs, CancellationToken cancellationToken)
         {
             var promise = new TaskCompletionSource<NotUsed>(TaskCreationOptions.RunContinuationsAsynchronously);
 
             // Send promise and rows into queue. If the Queue takes it,
             // It will write the Promise state when finished writing (or failing)
-            var result = await WriteQueue.OfferAsync(new WriteQueueEntry(promise, xs));
+            var result = await WriteQueue.OfferAsync(new WriteQueueEntry(promise, xs, cancellationToken));
 
             switch (result)
             {
@@ -289,10 +319,10 @@ namespace Akka.Persistence.Sql.Journal.Dao
                     break;
             }
 
-            await promise.Task;
+            await promise.Task.WaitAsync(ShutdownToken);
         }
 
-        private async Task WriteJournalRows(Seq<JournalRow> xs)
+        private async Task WriteJournalRows(Seq<JournalRow> xs, ImmutableList<CancellationToken> cancellationTokens)
         {
             switch (xs.Count)
             {
@@ -304,24 +334,26 @@ namespace Akka.Persistence.Sql.Journal.Dao
                 // Isn't worth it due to insert caching/etc.
                 case 1 when _tagWriteMode == TagMode.Csv || xs.Head().TagArray.Length == 0:
                 {
+                    using var cts = CancellationTokenSource.CreateLinkedTokenSource(ShutdownToken, cancellationTokens[0]);
                     await ConnectionFactory.ExecuteWithTransactionAsync(
                         WriteIsolationLevel,
-                        ShutdownToken,
+                        cts.Token,
                         async (connection, token) => await connection.InsertAsync(xs.Head, token));
                     break;
                 }
 
                 default:
-                    await InsertMultiple(xs);
+                    await InsertMultiple(xs, cancellationTokens);
                     break;
             }
         }
 
-        private async Task InsertMultiple(Seq<JournalRow> xs)
+        private async Task InsertMultiple(Seq<JournalRow> xs, ImmutableList<CancellationToken> cancellationTokens)
         {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationTokens.Add(ShutdownToken).ToArray());
             await ConnectionFactory.ExecuteWithTransactionAsync(
                 WriteIsolationLevel,
-                ShutdownToken,
+                cts.Token,
                 async (connection, token) =>
                 {
                     if (_tagWriteMode == TagMode.Csv)
@@ -330,20 +362,261 @@ namespace Akka.Persistence.Sql.Journal.Dao
                     }
                     else
                     {
-                        var config = JournalConfig.DaoConfig;
-                        var tail = xs;
-                        while (tail.Count > 0)
+                        switch (connection.SupportsTagTableQueryableInsert
+                                    ? _tagTableQueryableInsertMode
+                                    : TagTableQueryableInsertMode.Off)
                         {
-                            (var noTags, tail) = tail.Span(r => r.TagArray.Length == 0);
-                            if (noTags.Count > 0)
-                                await BulkInsertNoTagTableTags(connection, noTags, config, token);
+                            case TagTableQueryableInsertMode.Parameterized:
+                            case TagTableQueryableInsertMode.Inline:
+                                // The fast path exists to correlate tag rows with generated orderings.
+                                // Without any tags a plain BulkCopy is cheaper: no query building and
+                                // no OUTPUT/RETURNING results to read back. For a single tagged row,
+                                // one insert returning its identity plus the tag BulkCopy is cheaper too.
+                                if (!xs.Exists(static r => r.TagArray.Length > 0))
+                                    await BulkInsertNoTagTableTags(connection, xs, JournalConfig.DaoConfig, token);
+                                else if (xs.Count == 1)
+                                    await InsertWithOrderingAndBulkInsertTags(connection, xs, JournalConfig.DaoConfig, token);
+                                else
+                                    await RunFastInsertEventParams(connection, xs, token);
+                                break;
 
-                            (var hasTags, tail) = tail.Span(r => r.TagArray.Length > 0);
-                            if (hasTags.Count > 0)
-                                await InsertWithOrderingAndBulkInsertTags(connection, hasTags, config, token);
+                            default: // Off
+                            {
+                                var config = JournalConfig.DaoConfig;
+                                var tail = xs;
+                                while (tail.Count > 0)
+                                {
+                                    (var noTags, tail) = tail.Span(r => r.TagArray.Length == 0);
+                                    if (noTags.Count > 0)
+                                        await BulkInsertNoTagTableTags(connection, noTags, config, token);
+
+                                    (var hasTags, tail) = tail.Span(r => r.TagArray.Length > 0);
+                                    if (hasTags.Count > 0)
+                                        await InsertWithOrderingAndBulkInsertTags(connection, hasTags, config, token);
+                                }
+                                break;
+                            }
                         }
                     }
                 });
+        }
+
+        public sealed class JournalRowIns
+        {
+            public string PersistenceId { get; set; }
+            public long SequenceNumber { get; set; }
+            public byte[] Message { get; set; }
+            public string Manifest { get; set; }
+            public long Timestamp { get; set; }
+            public int? Identifier { get; set; }
+            public string? WriterUuid { get; set; }
+        }
+
+        protected async Task RunFastInsertEventParams(AkkaDataConnection connection, Seq<JournalRow> xs, CancellationToken token)
+        {
+            var roundTripByteLimit = JournalConfig.DaoConfig.AsQueryableInsertSqlLengthLimit;
+            var maxParameters = GetAsQueryableInsertMaxParameters(connection);
+            var parametersPerRow = _journalInsertParametersPerRow;
+            // The parameter check below never lets a command hold more rows than this.
+            var rowLimit = Math.Min(xs.Length, Math.Max(1, maxParameters / parametersPerRow));
+            var currRows = 0;
+            var currParameters = 0;
+            var currBytes = 0;
+            var tagDict = new Dictionary<(string PersistenceId, long SequenceNumber), string[]>();
+            JournalRow[]? insertList = null;
+            try
+            {
+                insertList = JournalRowPool.Rent(rowLimit);
+                foreach (var journalRow in xs)
+                {
+                    // Each flush is a separate command inside the caller's transaction, so splitting
+                    // a large atomic write here still commits or rolls back as a whole.
+                    // A single row is always sent, even if it alone exceeds a (misconfigured) tiny limit.
+                    if (currRows > 0 &&
+                        (currParameters + parametersPerRow > maxParameters ||
+                         journalRow.Message.Length * 2 + currBytes > roundTripByteLimit))
+                    {
+                        await FlushFastInsert(connection, insertList, currRows, tagDict, token);
+                        tagDict.Clear();
+                        currRows = 0;
+                        currParameters = 0;
+                        currBytes = 0;
+                    }
+
+                    tagDict[(journalRow.PersistenceId, journalRow.SequenceNumber)] = journalRow.TagArray;
+                    insertList[currRows++] = journalRow;
+                    currParameters += parametersPerRow;
+                    currBytes += journalRow.Message.Length * 2 + journalRow.Manifest.Length;
+                }
+
+                if (currRows > 0)
+                    await FlushFastInsert(connection, insertList, currRows, tagDict, token);
+            }
+            finally
+            {
+                if (insertList is not null)
+                {
+#if NET6_0_OR_GREATER
+                    System.Array.Clear(insertList);
+#else
+                    System.Array.Clear(insertList, 0, insertList.Length);
+#endif
+                    JournalRowPool.Return(insertList);
+                }
+            }
+        }
+
+        private Task FlushFastInsert(
+            AkkaDataConnection connection,
+            JournalRow[] insertList,
+            int count,
+            Dictionary<(string PersistenceId, long SequenceNumber), string[]> tagDict,
+            CancellationToken token)
+        {
+            var query = BuildAsQueryable(
+                connection,
+                insertList.Take(count).Select(static jr => new JournalRowIns
+                {
+                    PersistenceId = jr.PersistenceId,
+                    SequenceNumber = jr.SequenceNumber,
+                    Message = jr.Message,
+                    Manifest = jr.Manifest,
+                    Timestamp = jr.Timestamp,
+                    Identifier = jr.Identifier,
+                    WriterUuid = jr.WriterUuid,
+                }));
+
+            return InsertJournalEntriesWithTags(connection, JournalConfig.DaoConfig, token, tagDict, query);
+        }
+
+        /// <summary>
+        /// Maximum number of parameters in one fast-path command: LinqToDB's BulkCopy limit for the
+        /// provider, or <c>tagtable-asqueryable-insert-max-parameters</c> when that is set. The configured
+        /// value replaces the LinqToDB limit in both directions and is not checked against what the
+        /// database accepts. Applies to the journal insert and to the tag-table BulkCopy that follows it.
+        /// </summary>
+        private int GetAsQueryableInsertMaxParameters(AkkaDataConnection connection)
+        {
+            if (_asQueryableInsertMaxParameters > 0)
+                return _asQueryableInsertMaxParameters;
+
+            var configured = JournalConfig.DaoConfig.AsQueryableInsertMaxParameters;
+            return _asQueryableInsertMaxParameters = configured > 0
+                ? configured
+                : ProviderParameterLimits.MaxParameters(connection.DataProvider);
+        }
+
+        /// <summary>
+        /// Number of SQL parameters LinqToDB emits per journal row for the given mode
+        /// (see <see cref="BuildAsQueryable"/>). Parameterized sends every inserted column as a
+        /// parameter; Inline only the columns listed in its <c>Except()</c> (Message, Manifest,
+        /// PersistenceId, WriterUuid), with SequenceNumber, Timestamp and Identifier as literals.
+        /// <c>Deleted</c> is always a literal.
+        /// </summary>
+        internal static int JournalInsertParametersPerRow(TagTableQueryableInsertMode mode, bool useWriterUuid)
+            => mode switch
+            {
+                TagTableQueryableInsertMode.Inline => useWriterUuid ? 4 : 3,
+                _ => useWriterUuid ? 7 : 6,
+            };
+
+        /// <summary>
+        /// Builds an <see cref="IQueryable{T}"/> for tag-table fast-path inserts using the
+        /// correct LinqToDB <c>AsQueryable</c> overload for the configured
+        /// <see cref="TagTableQueryableInsertMode"/>.
+        /// <list type="bullet">
+        ///   <item><see cref="TagTableQueryableInsertMode.Parameterized"/> — all values as SQL parameters (safest)</item>
+        ///   <item><see cref="TagTableQueryableInsertMode.Inline"/> — scalar values as SQL literals,
+        ///     byte-heavy columns (<c>Message</c>, <c>Manifest</c>, <c>WriterUuid</c>, <c>PersistenceId</c>)
+        ///     excluded from inlining via <c>Except()</c></item>
+        /// </list>
+        /// </summary>
+        private IQueryable<JournalRowIns> BuildAsQueryable(
+            AkkaDataConnection connection,
+            IEnumerable<JournalRowIns> rows)
+            => _tagTableQueryableInsertMode switch
+            {
+                TagTableQueryableInsertMode.Parameterized =>
+                    connection.AsQueryable(rows, static b => b.Parameterize()),
+
+                // Inline: exclude byte-heavy columns from SQL literal embedding to stay within
+                // the tagtable-asqueryable-insert-sql-length-limit budget.
+                _ =>
+                    connection.AsQueryable(
+                        rows,
+                        static b => b.Inline().Except(
+                            a => a.Message,
+                            a => a.Manifest,
+                            a => a.WriterUuid,
+                            a => a.PersistenceId)),
+            };
+
+        private async Task InsertJournalEntriesWithTags(
+            AkkaDataConnection connection,
+            BaseByteArrayJournalDaoConfig journalConfigDaoConfig,
+            CancellationToken token,
+            Dictionary<(string PersistenceId, long SequenceNumber), string[]> tagDict,
+            IQueryable<JournalRowIns> query)
+        {
+            var inserted = await (this.JournalConfig.TableConfig.EventJournalTable.UseWriterUuidColumn
+                ? query.InsertWithOutputListAsync(
+                        connection.GetTable<JournalRow>(),
+                        (input) =>
+                            new JournalRow()
+                            {
+                                PersistenceId = input.PersistenceId,
+                                SequenceNumber = input.SequenceNumber,
+                                Message = input.Message,
+                                Deleted = false,
+                                Manifest = input.Manifest,
+                                Timestamp = input.Timestamp,
+                                Identifier = input.Identifier,
+                                WriterUuid = input.WriterUuid,
+                            },
+                        (inserted) => new { inserted.Ordering, inserted.PersistenceId, inserted.SequenceNumber },
+                        token)
+                :
+                query.InsertWithOutputListAsync(
+                        connection.GetTable<JournalRow>(),
+                        (input) =>
+                            new JournalRow()
+                            {
+                                PersistenceId = input.PersistenceId,
+                                SequenceNumber = input.SequenceNumber,
+                                Message = input.Message,
+                                Deleted = false,
+                                Manifest = input.Manifest,
+                                Timestamp = input.Timestamp,
+                                Identifier = input.Identifier,
+                            },
+                        (inserted) => new { inserted.Ordering, inserted.PersistenceId, inserted.SequenceNumber }, token)
+                );
+
+            var tagsToInsert = inserted.SelectMany(a =>
+            {
+                if (tagDict.TryGetValue((a.PersistenceId, a.SequenceNumber), out var tags))
+                {
+                    return tags.Select(t => new JournalTagRow()
+                    {
+                        OrderingId = a.Ordering,
+                        PersistenceId = a.PersistenceId,
+                        SequenceNumber = a.SequenceNumber,
+                        TagValue = t,
+                    });
+                }
+                else
+                    return Enumerable.Empty<JournalTagRow>();
+            });
+
+            await connection.GetTable<JournalTagRow>()
+                .BulkCopyAsync(
+                    new BulkCopyOptions()
+                        .WithBulkCopyType(BulkCopyType.MultipleRows)
+                        .WithUseParameters(journalConfigDaoConfig.PreferParametersOnMultiRowInsert)
+                        .WithMaxParametersForBatch(_asQueryableInsertMaxParameters)
+                        .WithMaxBatchSize(journalConfigDaoConfig.DbRoundTripTagBatchSize),
+                    tagsToInsert,
+                    token);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -434,10 +707,11 @@ namespace Akka.Persistence.Sql.Journal.Dao
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static IQueryable<long> MaxMarkedForDeletionMaxPersistenceIdQuery(
             AkkaDataConnection connection,
-            string persistenceId)
+            string persistenceId, 
+            long maxSequenceNr)
             => connection
                 .GetTable<JournalRow>()
-                .Where(r => r.PersistenceId == persistenceId && r.Deleted)
+                .Where(r => r.PersistenceId == persistenceId && r.SequenceNumber <= maxSequenceNr)
                 .OrderByDescending(r => r.SequenceNumber)
                 .Select(r => r.SequenceNumber)
                 .Take(1);

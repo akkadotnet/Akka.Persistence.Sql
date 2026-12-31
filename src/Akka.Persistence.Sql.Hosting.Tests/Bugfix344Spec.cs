@@ -4,6 +4,7 @@
 //  </copyright>
 // -----------------------------------------------------------------------
 
+using System;
 using Akka.Hosting;
 using Akka.Persistence.Hosting;
 using Akka.Persistence.Query;
@@ -13,10 +14,8 @@ using Akka.Persistence.TCK.Query;
 using Akka.Streams;
 using Akka.Streams.TestKit;
 using Xunit;
-using Xunit.Abstractions;
 using Xunit.Sdk;
 using Akka.Persistence.Sql.Query;
-using FluentAssertions.Extensions;
 
 namespace Akka.Persistence.Sql.Hosting.Tests
 {
@@ -30,7 +29,7 @@ namespace Akka.Persistence.Sql.Hosting.Tests
         {
             _fixture = fixture;
             
-            if (!_fixture.InitializeDbAsync().Wait(10.Seconds()))
+            if (!_fixture.InitializeDbAsync().Wait(TimeSpan.FromSeconds(10)))
                 throw new Exception("Failed to clean up database in 10 seconds");
         }
 
@@ -48,11 +47,9 @@ namespace Akka.Persistence.Sql.Hosting.Tests
                 ProviderName = _fixture.ProviderName,
                 ConnectionString = _fixture.ConnectionString,
                 TagStorageMode = TagMode.TagTable,
-                Adapters = new AkkaPersistenceJournalBuilder("custom", builder),
-                QueryRefreshInterval = 1.Seconds(),
+                QueryRefreshInterval = TimeSpan.FromSeconds(1),
                 AutoInitialize = true,
             };
-            journalOptions.Adapters.AddWriteEventAdapter<ColorFruitTagger>("color-tagger", [typeof(string)]);
 
             var snapshotOptions = new SqlSnapshotOptions(true, "custom")
             {
@@ -61,7 +58,10 @@ namespace Akka.Persistence.Sql.Hosting.Tests
                 AutoInitialize = true,
             };
 
-            builder.WithSqlPersistence(journalOptions, snapshotOptions);
+            builder.WithSqlPersistence(
+                journalOptions,
+                snapshotOptions,
+                journalBuilder: journal => journal.AddWriteEventAdapter<ColorFruitTagger>("color-tagger", [typeof(string)]));
         }
         
         [Fact]

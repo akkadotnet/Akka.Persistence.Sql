@@ -8,7 +8,6 @@ using System.Data;
 using Akka.Configuration;
 using Akka.Persistence.Sql.Config;
 using Akka.Persistence.Sql.Extensions;
-using FluentAssertions;
 using Xunit;
 
 namespace Akka.Persistence.Sql.Hosting.Tests
@@ -37,25 +36,26 @@ akka.persistence.snapshot-store.sql {
 
             actualConfig = actualConfig.GetConfig(SqlPersistence.SnapshotStoreConfigPath);
 
-            actualConfig.GetString("connection-string").Should().Be(defaultConfig.GetString("connection-string"));
-            actualConfig.GetString("provider-name").Should().Be(defaultConfig.GetString("provider-name"));
-            actualConfig.GetString("table-mapping").Should().Be(defaultConfig.GetString("table-mapping"));
-            actualConfig.GetString("serializer").Should().Be(defaultConfig.GetString("serializer"));
-            actualConfig.GetBoolean("auto-initialize").Should().Be(defaultConfig.GetBoolean("auto-initialize"));
-            actualConfig.GetIsolationLevel("read-isolation-level").Should().Be(defaultConfig.GetIsolationLevel("read-isolation-level"));
-            actualConfig.GetIsolationLevel("write-isolation-level").Should().Be(defaultConfig.GetIsolationLevel("write-isolation-level"));
-            actualConfig.GetString("default.schema-name").Should().Be(defaultConfig.GetString("default.schema-name"));
+            Assert.Equal(defaultConfig.GetString("connection-string"), actualConfig.GetString("connection-string"));
+            Assert.Equal(defaultConfig.GetString("plugin-id"), actualConfig.GetString("plugin-id"));
+            Assert.Equal(defaultConfig.GetString("provider-name"), actualConfig.GetString("provider-name"));
+            Assert.Equal(defaultConfig.GetString("table-mapping"), actualConfig.GetString("table-mapping"));
+            Assert.Equal(defaultConfig.GetString("serializer"), actualConfig.GetString("serializer"));
+            Assert.Equal(defaultConfig.GetBoolean("auto-initialize"), actualConfig.GetBoolean("auto-initialize"));
+            Assert.Equal(defaultConfig.GetIsolationLevel("read-isolation-level"), actualConfig.GetIsolationLevel("read-isolation-level"));
+            Assert.Equal(defaultConfig.GetIsolationLevel("write-isolation-level"), actualConfig.GetIsolationLevel("write-isolation-level"));
+            Assert.Equal(defaultConfig.GetString("default.schema-name"), actualConfig.GetString("default.schema-name"));
 
             var defaultSnapshotConfig = defaultConfig.GetConfig("default.snapshot");
             var actualSnapshotConfig = actualConfig.GetConfig("default.snapshot");
 
-            actualSnapshotConfig.GetString("table-name").Should().Be(defaultSnapshotConfig.GetString("table-name"));
-            actualSnapshotConfig.GetString("columns.persistence-id").Should().Be(defaultSnapshotConfig.GetString("columns.persistence-id"));
-            actualSnapshotConfig.GetString("columns.sequence-number").Should().Be(defaultSnapshotConfig.GetString("columns.sequence-number"));
-            actualSnapshotConfig.GetString("columns.created").Should().Be(defaultSnapshotConfig.GetString("columns.created"));
-            actualSnapshotConfig.GetString("columns.snapshot").Should().Be(defaultSnapshotConfig.GetString("columns.snapshot"));
-            actualSnapshotConfig.GetString("columns.manifest").Should().Be(defaultSnapshotConfig.GetString("columns.manifest"));
-            actualSnapshotConfig.GetString("columns.serializerId").Should().Be(defaultSnapshotConfig.GetString("columns.serializerId"));
+            Assert.Equal(defaultSnapshotConfig.GetString("table-name"), actualSnapshotConfig.GetString("table-name"));
+            Assert.Equal(defaultSnapshotConfig.GetString("columns.persistence-id"), actualSnapshotConfig.GetString("columns.persistence-id"));
+            Assert.Equal(defaultSnapshotConfig.GetString("columns.sequence-number"), actualSnapshotConfig.GetString("columns.sequence-number"));
+            Assert.Equal(defaultSnapshotConfig.GetString("columns.created"), actualSnapshotConfig.GetString("columns.created"));
+            Assert.Equal(defaultSnapshotConfig.GetString("columns.snapshot"), actualSnapshotConfig.GetString("columns.snapshot"));
+            Assert.Equal(defaultSnapshotConfig.GetString("columns.manifest"), actualSnapshotConfig.GetString("columns.manifest"));
+            Assert.Equal(defaultSnapshotConfig.GetString("columns.serializerId"), actualSnapshotConfig.GetString("columns.serializerId"));
         }
 
         [Fact(DisplayName = "Custom Options should modify default config")]
@@ -91,23 +91,24 @@ akka.persistence.snapshot-store.sql {
                 .WithFallback(SqlPersistence.DefaultSnapshotConfiguration);
             var config = new SnapshotConfig(snapshotConfig);
 
-            config.AutoInitialize.Should().BeFalse();
-            config.ConnectionString.Should().Be("a");
-            config.ProviderName.Should().Be("b");
-            config.DefaultSerializer.Should().Be("hyperion");
-            config.ReadIsolationLevel.Should().Be(IsolationLevel.Snapshot);
-            config.WriteIsolationLevel.Should().Be(IsolationLevel.Snapshot);
+            Assert.Equal("akka.persistence.snapshot-store.custom", config.PluginId);
+            Assert.False(config.AutoInitialize);
+            Assert.Equal("a", config.ConnectionString);
+            Assert.Equal("b", config.ProviderName);
+            Assert.Equal("hyperion", config.DefaultSerializer);
+            Assert.Equal(IsolationLevel.Snapshot, config.ReadIsolationLevel);
+            Assert.Equal(IsolationLevel.Snapshot, config.WriteIsolationLevel);
 
-            config.TableConfig.SchemaName.Should().Be("schema");
+            Assert.Equal("schema", config.TableConfig.SchemaName);
 
             var snapshotTable = config.TableConfig.SnapshotTable;
-            snapshotTable.Name.Should().Be("aa");
-            snapshotTable.ColumnNames.PersistenceId.Should().Be("a");
-            snapshotTable.ColumnNames.SequenceNumber.Should().Be("b");
-            snapshotTable.ColumnNames.Created.Should().Be("c");
-            snapshotTable.ColumnNames.Snapshot.Should().Be("d");
-            snapshotTable.ColumnNames.Manifest.Should().Be("e");
-            snapshotTable.ColumnNames.SerializerId.Should().Be("f");
+            Assert.Equal("aa", snapshotTable.Name);
+            Assert.Equal("a", snapshotTable.ColumnNames.PersistenceId);
+            Assert.Equal("b", snapshotTable.ColumnNames.SequenceNumber);
+            Assert.Equal("c", snapshotTable.ColumnNames.Created);
+            Assert.Equal("d", snapshotTable.ColumnNames.Snapshot);
+            Assert.Equal("e", snapshotTable.ColumnNames.Manifest);
+            Assert.Equal("f", snapshotTable.ColumnNames.SerializerId);
         }
     }
 }

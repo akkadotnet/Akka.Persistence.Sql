@@ -2,6 +2,7 @@
 
     <PropertyGroup>
         <TargetFramework>$(NetCoreTestVersion)</TargetFramework>
+        <OutputType>Exe</OutputType>
         <ImplicitUsings>enable</ImplicitUsings>
         <IsPackable>false</IsPackable>
     </PropertyGroup>
@@ -9,13 +10,19 @@
     <ItemGroup>
         <PackageReference Include="Akka" />
         <PackageReference Include="Akka.Hosting.TestKit" />
-        
+
         <PackageReference Include="Microsoft.NET.Test.Sdk" />
+        <PackageReference Include="xunit.v3" />
     </ItemGroup>
 
     <ItemGroup>
       <ProjectReference Include="..\Akka.Persistence.Sql.Hosting\Akka.Persistence.Sql.Hosting.csproj" />
       <ProjectReference Include="..\Akka.Persistence.Sql.Tests.Common\Akka.Persistence.Sql.Tests.Common.csproj" />
+    </ItemGroup>
+
+    <!-- Run with -p:DisableDynamicTypeLoading=true to test without dynamic type loading, as under Native AOT -->
+    <ItemGroup Condition="'$(DisableDynamicTypeLoading)' == 'true'">
+      <RuntimeHostConfigurationOption Include="Akka.DynamicTypeLoading" Value="false" />
     </ItemGroup>
 
 </Project>

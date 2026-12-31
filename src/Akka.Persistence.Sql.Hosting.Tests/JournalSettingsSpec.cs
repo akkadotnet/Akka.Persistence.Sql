@@ -4,6 +4,7 @@
 //  </copyright>
 // -----------------------------------------------------------------------
 
+using System;
 using System.Data;
 using Akka.Configuration;
 using Akka.Persistence.Sql.Config;
@@ -11,7 +12,6 @@ using Akka.Persistence.Sql.Extensions;
 using Akka.Persistence.Sql.Journal;
 using Akka.Persistence.Sql.Journal.Dao;
 using Akka.Persistence.Sql.Query;
-using FluentAssertions;
 using LanguageExt.UnitsOfMeasure;
 using Xunit;
 
@@ -55,6 +55,7 @@ namespace Akka.Persistence.Sql.Hosting.Tests
             var actualConfig = config.GetConfig(SqlPersistence.JournalConfigPath);
 
             actualConfig.AssertType(defaultConfig, "class", typeof(SqlWriteJournal));
+            actualConfig.AssertString(defaultConfig, "plugin-id");
             actualConfig.AssertString(defaultConfig, "plugin-dispatcher");
             actualConfig.AssertString(defaultConfig, "connection-string", "a");
             actualConfig.AssertString(defaultConfig, "provider-name", "b");
@@ -64,6 +65,9 @@ namespace Akka.Persistence.Sql.Hosting.Tests
             actualConfig.AssertInt(defaultConfig, "batch-size", 100);
             actualConfig.AssertInt(defaultConfig, "db-round-trip-max-batch-size", 1000);
             actualConfig.AssertBool(defaultConfig, "prefer-parameters-on-multirow-insert", false);
+            actualConfig.AssertString(defaultConfig, "tagtable-asqueryable-insert-mode", "off");
+            actualConfig.AssertInt(defaultConfig, "tagtable-asqueryable-insert-sql-length-limit", 5_000_000);
+            actualConfig.AssertInt(defaultConfig, "tagtable-asqueryable-insert-max-parameters", 0);
             actualConfig.AssertInt(defaultConfig, "replay-batch-size", 1000);
             actualConfig.AssertInt(defaultConfig, "parallelism", 3);
             actualConfig.AssertInt(defaultConfig, "max-row-by-row-size", 100);
@@ -87,17 +91,18 @@ namespace Akka.Persistence.Sql.Hosting.Tests
             var actualQueryConfig = config.GetConfig(SqlPersistence.QueryConfigPath);
 
             actualQueryConfig.AssertType(defaultQueryConfig, "class", typeof(SqlReadJournalProvider));
+            actualConfig.AssertString(defaultConfig, "plugin-id");
             actualQueryConfig.AssertString(defaultQueryConfig, "write-plugin", "akka.persistence.journal.sql");
             actualQueryConfig.AssertInt(defaultQueryConfig, "max-buffer-size", 500);
-            actualQueryConfig.AssertTimeSpan(defaultQueryConfig, "refresh-interval", 1.Seconds());
+            actualQueryConfig.AssertTimeSpan(defaultQueryConfig, "refresh-interval", TimeSpan.FromSeconds(1));
             actualQueryConfig.AssertString(defaultQueryConfig, "connection-string", "a");
             actualQueryConfig.AssertString(defaultQueryConfig, "tag-read-mode", "TagTable");
             
             actualQueryConfig.AssertInt(defaultQueryConfig, "journal-sequence-retrieval.batch-size", 10000);
             actualQueryConfig.AssertInt(defaultQueryConfig, "journal-sequence-retrieval.max-tries", 10);
-            actualQueryConfig.AssertTimeSpan(defaultQueryConfig, "journal-sequence-retrieval.query-delay", 1.Seconds());
-            actualQueryConfig.AssertTimeSpan(defaultQueryConfig, "journal-sequence-retrieval.max-backoff-query-delay", 60.Seconds());
-            actualQueryConfig.AssertTimeSpan(defaultQueryConfig, "journal-sequence-retrieval.ask-timeout", 1.Seconds());
+            actualQueryConfig.AssertTimeSpan(defaultQueryConfig, "journal-sequence-retrieval.query-delay", TimeSpan.FromSeconds(1));
+            actualQueryConfig.AssertTimeSpan(defaultQueryConfig, "journal-sequence-retrieval.max-backoff-query-delay", TimeSpan.FromSeconds(60));
+            actualQueryConfig.AssertTimeSpan(defaultQueryConfig, "journal-sequence-retrieval.ask-timeout", TimeSpan.FromSeconds(1));
             
             actualQueryConfig.AssertString(defaultQueryConfig, "provider-name", "b");
             actualQueryConfig.AssertString(defaultQueryConfig, "table-mapping", "default");
@@ -124,13 +129,16 @@ namespace Akka.Persistence.Sql.Hosting.Tests
                 AutoInitialize = false,
                 ConnectionString = "a",
                 ProviderName = "b",
-                QueryRefreshInterval = 5.Seconds(),
+                QueryRefreshInterval = TimeSpan.FromSeconds(5),
                 Serializer = "hyperion",
                 ReadIsolationLevel = IsolationLevel.Snapshot,
                 WriteIsolationLevel = IsolationLevel.Snapshot,
                 TagStorageMode = TagMode.Csv,
                 TagSeparator = ":",
                 DeleteCompatibilityMode = true,
+                TagTableQueryableInsertMode = TagTableQueryableInsertMode.Inline,
+                AsQueryableInsertSqlLengthLimit = 1_000_000,
+                AsQueryableInsertMaxParameters = 700,
                 DatabaseOptions = new JournalDatabaseOptions(DatabaseMapping.SqlServer)
                 {
                     SchemaName = "schema",
@@ -174,46 +182,50 @@ namespace Akka.Persistence.Sql.Hosting.Tests
                     .GetConfig("akka.persistence.journal.custom")
                     .WithFallback(SqlPersistence.DefaultJournalConfiguration));
 
-            journalConfig.AutoInitialize.Should().BeFalse();
-            journalConfig.ConnectionString.Should().Be("a");
-            journalConfig.ProviderName.Should().Be("b");
-            journalConfig.DefaultSerializer.Should().Be("hyperion");
-            journalConfig.UseCloneConnection.Should().BeTrue(); // non-overridable
-            journalConfig.ReadIsolationLevel.Should().Be(IsolationLevel.Snapshot);
-            journalConfig.WriteIsolationLevel.Should().Be(IsolationLevel.Snapshot);
+            Assert.Equal("akka.persistence.journal.custom", journalConfig.PluginId);
+            Assert.False(journalConfig.AutoInitialize);
+            Assert.Equal("a", journalConfig.ConnectionString);
+            Assert.Equal("b", journalConfig.ProviderName);
+            Assert.Equal("hyperion", journalConfig.DefaultSerializer);
+            Assert.True(journalConfig.UseCloneConnection); // non-overridable
+            Assert.Equal(IsolationLevel.Snapshot, journalConfig.ReadIsolationLevel);
+            Assert.Equal(IsolationLevel.Snapshot, journalConfig.WriteIsolationLevel);
 
-            journalConfig.PluginConfig.TagSeparator.Should().Be(":");
-            journalConfig.PluginConfig.TagMode.Should().Be(TagMode.Csv);
+            Assert.Equal(":", journalConfig.PluginConfig.TagSeparator);
+            Assert.Equal(TagMode.Csv, journalConfig.PluginConfig.TagMode);
 
-            journalConfig.DaoConfig.SqlCommonCompatibilityMode.Should().BeTrue();
+            Assert.True(journalConfig.DaoConfig.SqlCommonCompatibilityMode);
+            Assert.Equal(TagTableQueryableInsertMode.Inline, journalConfig.DaoConfig.TagTableQueryableInsertMode);
+            Assert.Equal(1_000_000, journalConfig.DaoConfig.AsQueryableInsertSqlLengthLimit);
+            Assert.Equal(700, journalConfig.DaoConfig.AsQueryableInsertMaxParameters);
 
-            journalConfig.TableConfig.SchemaName.Should().Be("schema");
+            Assert.Equal("schema", journalConfig.TableConfig.SchemaName);
 
             var journalTable = journalConfig.TableConfig.EventJournalTable;
-            journalTable.UseWriterUuidColumn.Should().BeFalse();
-            journalTable.Name.Should().Be("aa");
-            journalTable.ColumnNames.Ordering.Should().Be("a");
-            journalTable.ColumnNames.Deleted.Should().Be("b");
-            journalTable.ColumnNames.PersistenceId.Should().Be("c");
-            journalTable.ColumnNames.SequenceNumber.Should().Be("d");
-            journalTable.ColumnNames.Created.Should().Be("e");
-            journalTable.ColumnNames.Tags.Should().Be("f");
-            journalTable.ColumnNames.Message.Should().Be("g");
-            journalTable.ColumnNames.Identifier.Should().Be("h");
-            journalTable.ColumnNames.Manifest.Should().Be("i");
-            journalTable.ColumnNames.WriterUuid.Should().Be("j");
+            Assert.False(journalTable.UseWriterUuidColumn);
+            Assert.Equal("aa", journalTable.Name);
+            Assert.Equal("a", journalTable.ColumnNames.Ordering);
+            Assert.Equal("b", journalTable.ColumnNames.Deleted);
+            Assert.Equal("c", journalTable.ColumnNames.PersistenceId);
+            Assert.Equal("d", journalTable.ColumnNames.SequenceNumber);
+            Assert.Equal("e", journalTable.ColumnNames.Created);
+            Assert.Equal("f", journalTable.ColumnNames.Tags);
+            Assert.Equal("g", journalTable.ColumnNames.Message);
+            Assert.Equal("h", journalTable.ColumnNames.Identifier);
+            Assert.Equal("i", journalTable.ColumnNames.Manifest);
+            Assert.Equal("j", journalTable.ColumnNames.WriterUuid);
 
             var metaTable = journalConfig.TableConfig.MetadataTable;
-            metaTable.Name.Should().Be("bb");
-            metaTable.ColumnNames.PersistenceId.Should().Be("a");
-            metaTable.ColumnNames.SequenceNumber.Should().Be("b");
+            Assert.Equal("bb", metaTable.Name);
+            Assert.Equal("a", metaTable.ColumnNames.PersistenceId);
+            Assert.Equal("b", metaTable.ColumnNames.SequenceNumber);
 
             var tagTable = journalConfig.TableConfig.TagTable;
-            tagTable.Name.Should().Be("cc");
-            tagTable.ColumnNames.OrderingId.Should().Be("a");
-            tagTable.ColumnNames.Tag.Should().Be("b");
-            tagTable.ColumnNames.PersistenceId.Should().Be("c");
-            tagTable.ColumnNames.SequenceNumber.Should().Be("d");
+            Assert.Equal("cc", tagTable.Name);
+            Assert.Equal("a", tagTable.ColumnNames.OrderingId);
+            Assert.Equal("b", tagTable.ColumnNames.Tag);
+            Assert.Equal("c", tagTable.ColumnNames.PersistenceId);
+            Assert.Equal("d", tagTable.ColumnNames.SequenceNumber);
             #endregion
 
             #region Query configuration
@@ -222,49 +234,50 @@ namespace Akka.Persistence.Sql.Hosting.Tests
                     .GetConfig("akka.persistence.query.journal.custom")
                     .WithFallback(SqlPersistence.DefaultQueryConfiguration));
 
-            queryConfig.ConnectionString.Should().Be("a");
-            queryConfig.ProviderName.Should().Be("b");
-            queryConfig.WritePluginId.Should().Be("akka.persistence.journal.custom");
-            queryConfig.DefaultSerializer.Should().Be("hyperion");
-            queryConfig.UseCloneConnection.Should().BeTrue(); // non-overridable
-            queryConfig.RefreshInterval.Should().Be(5.Seconds());
+            Assert.Equal("akka.persistence.query.journal.custom", queryConfig.PluginId);
+            Assert.Equal("a", queryConfig.ConnectionString);
+            Assert.Equal("b", queryConfig.ProviderName);
+            Assert.Equal("akka.persistence.journal.custom", queryConfig.WritePluginId);
+            Assert.Equal("hyperion", queryConfig.DefaultSerializer);
+            Assert.True(queryConfig.UseCloneConnection); // non-overridable
+            Assert.Equal(TimeSpan.FromSeconds(5), queryConfig.RefreshInterval);
 
-            queryConfig.PluginConfig.TagSeparator.Should().Be(":");
-            queryConfig.PluginConfig.TagMode.Should().Be(TagMode.Csv);
+            Assert.Equal(":", queryConfig.PluginConfig.TagSeparator);
+            Assert.Equal(TagMode.Csv, queryConfig.PluginConfig.TagMode);
 
-            queryConfig.JournalSequenceRetrievalConfiguration.BatchSize.Should().Be(10000); // non-overridable
-            queryConfig.JournalSequenceRetrievalConfiguration.MaxTries.Should().Be(10); // non-overridable
-            queryConfig.JournalSequenceRetrievalConfiguration.QueryDelay.Should().Be(1.Seconds()); // non-overridable
-            queryConfig.JournalSequenceRetrievalConfiguration.MaxBackoffQueryDelay.Should().Be(60.Seconds()); // non-overridable
-            queryConfig.JournalSequenceRetrievalConfiguration.AskTimeout.Should().Be(1.Seconds()); // non-overridable
+            Assert.Equal(10000, queryConfig.JournalSequenceRetrievalConfiguration.BatchSize); // non-overridable
+            Assert.Equal(10, queryConfig.JournalSequenceRetrievalConfiguration.MaxTries); // non-overridable
+            Assert.Equal(TimeSpan.FromSeconds(1), queryConfig.JournalSequenceRetrievalConfiguration.QueryDelay); // non-overridable
+            Assert.Equal(TimeSpan.FromSeconds(60), queryConfig.JournalSequenceRetrievalConfiguration.MaxBackoffQueryDelay); // non-overridable
+            Assert.Equal(TimeSpan.FromSeconds(1), queryConfig.JournalSequenceRetrievalConfiguration.AskTimeout); // non-overridable
             
-            queryConfig.TableConfig.SchemaName.Should().Be("schema");
+            Assert.Equal("schema", queryConfig.TableConfig.SchemaName);
 
             journalTable = queryConfig.TableConfig.EventJournalTable;
-            journalTable.UseWriterUuidColumn.Should().BeFalse();
-            journalTable.Name.Should().Be("aa");
-            journalTable.ColumnNames.Ordering.Should().Be("a");
-            journalTable.ColumnNames.Deleted.Should().Be("b");
-            journalTable.ColumnNames.PersistenceId.Should().Be("c");
-            journalTable.ColumnNames.SequenceNumber.Should().Be("d");
-            journalTable.ColumnNames.Created.Should().Be("e");
-            journalTable.ColumnNames.Tags.Should().Be("f");
-            journalTable.ColumnNames.Message.Should().Be("g");
-            journalTable.ColumnNames.Identifier.Should().Be("h");
-            journalTable.ColumnNames.Manifest.Should().Be("i");
-            journalTable.ColumnNames.WriterUuid.Should().Be("j");
+            Assert.False(journalTable.UseWriterUuidColumn);
+            Assert.Equal("aa", journalTable.Name);
+            Assert.Equal("a", journalTable.ColumnNames.Ordering);
+            Assert.Equal("b", journalTable.ColumnNames.Deleted);
+            Assert.Equal("c", journalTable.ColumnNames.PersistenceId);
+            Assert.Equal("d", journalTable.ColumnNames.SequenceNumber);
+            Assert.Equal("e", journalTable.ColumnNames.Created);
+            Assert.Equal("f", journalTable.ColumnNames.Tags);
+            Assert.Equal("g", journalTable.ColumnNames.Message);
+            Assert.Equal("h", journalTable.ColumnNames.Identifier);
+            Assert.Equal("i", journalTable.ColumnNames.Manifest);
+            Assert.Equal("j", journalTable.ColumnNames.WriterUuid);
 
             metaTable = queryConfig.TableConfig.MetadataTable;
-            metaTable.Name.Should().Be("bb");
-            metaTable.ColumnNames.PersistenceId.Should().Be("a");
-            metaTable.ColumnNames.SequenceNumber.Should().Be("b");
+            Assert.Equal("bb", metaTable.Name);
+            Assert.Equal("a", metaTable.ColumnNames.PersistenceId);
+            Assert.Equal("b", metaTable.ColumnNames.SequenceNumber);
 
             tagTable = queryConfig.TableConfig.TagTable;
-            tagTable.Name.Should().Be("cc");
-            tagTable.ColumnNames.OrderingId.Should().Be("a");
-            tagTable.ColumnNames.Tag.Should().Be("b");
-            tagTable.ColumnNames.PersistenceId.Should().Be("c");
-            tagTable.ColumnNames.SequenceNumber.Should().Be("d");
+            Assert.Equal("cc", tagTable.Name);
+            Assert.Equal("a", tagTable.ColumnNames.OrderingId);
+            Assert.Equal("b", tagTable.ColumnNames.Tag);
+            Assert.Equal("c", tagTable.ColumnNames.PersistenceId);
+            Assert.Equal("d", tagTable.ColumnNames.SequenceNumber);
             #endregion
         }
     }

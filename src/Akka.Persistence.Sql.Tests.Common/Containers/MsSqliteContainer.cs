@@ -33,7 +33,7 @@ namespace Akka.Persistence.Sql.Tests.Common.Containers
 
         public string ProviderName => LinqToDB.ProviderName.SQLiteMS;
 
-        public async Task InitializeAsync()
+        public async ValueTask InitializeAsync()
         {
             if (Initialized)
                 return;
@@ -47,13 +47,14 @@ namespace Akka.Persistence.Sql.Tests.Common.Containers
         {
             GenerateDatabaseName();
 
+            _heldConnection ??= new List<SqliteConnection>();
             var conn = new SqliteConnection(ConnectionString);
             await conn.OpenAsync();
 
-            _heldConnection!.Add(conn);
+            _heldConnection.Add(conn);
         }
 
-        public async Task DisposeAsync()
+        public async ValueTask DisposeAsync()
         {
             if (_heldConnection is null)
                 return;
