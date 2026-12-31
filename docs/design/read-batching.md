@@ -5,7 +5,7 @@ PR 434 batches one read: the latest snapshot. This document looks at every other
 ## Recommendation
 
 1. **Batch `HighestSequenceNr` next.** Every recovery runs it, right after the snapshot read that PR 434 bounds. Its key and result are both tiny, so batching costs little memory. The query shape has to be chosen per database; see [below](#query-shape-for-new-batches).
-2. **Separately, stop idle tag and all-events streams from querying.** A `<` that can be `<=` in `SqlReadJournal` makes every caught-up stream run a query that cannot return rows. This is not batching, but it is the smallest change here and removes the most queries on an idle system.
+2. **Separately, stop idle tag and all-events streams from querying.** A `<` that can be `<=` in `SqlReadJournal` makes every caught-up stream run a query that cannot return rows. This is not batching, but it is the smallest change here and removes the most queries on an idle system. **Measured: build it**, see [the results](#2-idle-tag-and-all-events-streams).
 
 After those, consider live `EventsByPersistenceId` polling, which can reuse the query from step 1. Do not batch event replay without measurements; if it needs a bound, limit its concurrency first.
 
@@ -116,7 +116,7 @@ Probe, 25 ids, median (95th percentile), reading the latest snapshot. LinqToDB 6
 | Read | Called | Recommendation | Expected gain | Effort |
 |---|---|---|---|---|
 | Highest sequence number | Once per recovery | **Batch** | High in recovery bursts | Medium |
-| Tag and all-events polling, idle | Every refresh, per stream | **Skip the empty query** | High when idle | Very small |
+| Tag and all-events polling, idle | Every refresh, per stream | **Skip the empty query** | Measured: all idle event queries gone | Very small |
 | Live events by persistence id | Every refresh, per stream | Batch a "has new events" check | High with many idle streams | Medium |
 | Tag polling, busy journal | Every refresh, per stream | Maybe batch the same check | Depends on share of quiet tags | Medium |
 | Event replay | Per recovery with events to replay | Limit concurrency; batch short tails only if measured | Unclear | Small / large |
@@ -153,9 +153,29 @@ Probe, 25 ids, median (95th percentile), reading the latest snapshot. LinqToDB 6
 
 **Change.** Use `<=` in both places. The result is the same empty list, so the offset and the stop condition are computed as before.
 
-**Expected gain.** An idle caught-up stream goes from one query per `refresh-interval` to none. The sequence actor's own poll remains. Low-latency setups gain most: a 10 ms refresh interval means up to 100 empty queries per second per stream.
+**Verdict: build (measured 2026-12-30).** A caught-up stream runs no event queries on any supported database, and later events are still delivered. The change and its tests are on the branch `perf/idle-stream-empty-query`, which needs nothing from PR 434.
 
-**Measure.** Count statements with a `CommandInterceptor`, as `LatestSnapshotBatchingSpecBase` does, while a caught-up stream idles. The count of event queries should be zero. Also check that a later event is still delivered.
+- **Correctness.** `IdleStreamSpecs` counts statements on SQLite (both drivers), PostgreSQL, SQL Server and MySQL, in Csv and TagTable mode. Two streams with a 50 ms refresh interval ran 25-33 empty queries per second before the change and none after it. The specs also cover an empty journal, full pages and events without the tag.
+- **Idle cost.** One run of the `idle-streams` benchmark, old and new code alternating against the same local servers, half tag and half all-events streams, 10 seconds per case. With 200 streams and a refresh interval of 100 ms:
+
+| Database | Event queries/s | Connections | Client CPU, ms per second |
+|---|---:|---:|---:|
+| PostgreSQL | 1,549 -> 0 | 100 -> 1 | 175 -> 3 |
+| PostgreSQL, 5 ms added round trip | 1,504 -> 0 | 100 -> 1 | 278 -> 19 |
+| SQL Server | 1,610 -> 0 | 66 -> 1 | 153 -> 11 |
+| SQLite | 486 -> 0 | not measured | 97 -> 8 |
+
+- **Default interval.** With 1 s, 200 streams go from about 185 queries per second to none on PostgreSQL and SQL Server.
+- **With one write every 250 ms.** At 100 ms, PostgreSQL and SQL Server run about half the event queries, because polls between two writes are skipped. At 1 s almost every poll finds an event, so little changes.
+- **One reader.** Time to read 200 events is the same: 35 and 35 ms on PostgreSQL, 45 and 43 ms on SQL Server, 34 and 34 ms on SQLite (old and new, 100 ms).
+
+What this does not show:
+
+- **Small differences in latency.** Each case ran once, and delivery time depends on where a write falls in the polling cycle. SQL Server writes had a median of 18-21 ms before and 5-6 ms after with 100 and 200 streams at 100 ms, which needs repeating before anyone relies on it.
+- **SQLite under overload.** With 200 streams at 100 ms, streams sometimes stop, with both versions: in 2 of 20 runs of the old code and 5 of 20 of the new code. All 5 with the new code, and 1 with the old, were timeouts of the 1 s `ask-timeout` for the sequence actor, mostly while the streams were starting. The sample is too small to say whether the new code makes this more likely. It could, because a stream that does not wait for a query asks more often. No stream stopped on PostgreSQL or SQL Server.
+- **Cost on the database server**, and times on MySQL, which had only a smoke run.
+
+One change in behaviour, from reading the code: an idle stream no longer fails when the database is unavailable. Only the sequence actor polls, and it retries.
 
 ### 3. Live events by persistence id
 
@@ -278,7 +298,7 @@ Use SQLite, PostgreSQL and SQL Server, and check the query plan on MySQL. Compar
 
 ## Suggested order
 
-1. Change `<` to `<=` for idle streams, with a statement-count test.
+1. Change `<` to `<=` for idle streams, with a statement-count test. Done, see the verdict in candidate 2.
 2. Choose the query form for `HighestSequenceNr` per database, with 10 and 100,000 events per id, and find the cause of the slow `UNION ALL` runs on PostgreSQL.
 3. Batch `HighestSequenceNr` and benchmark it.
 4. Fix the permit leak (done, see [the permit leak](#the-permit-leak)), then add the check for live `EventsByPersistenceId`.
