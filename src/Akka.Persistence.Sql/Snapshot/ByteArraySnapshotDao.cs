@@ -33,6 +33,7 @@ namespace Akka.Persistence.Sql.Snapshot
         private readonly CancellationTokenSource _shutdownCts;
         private readonly SnapshotConfig _snapshotConfig;
         private readonly IsolationLevel _writeIsolationLevel;
+        private volatile KeyTableKind _keyTableKind = KeyTableKind.Unknown;
 
         public ByteArraySnapshotDao(
             AkkaPersistenceDataConnectionFactory connectionFactory,
@@ -281,6 +282,15 @@ namespace Akka.Persistence.Sql.Snapshot
                         return snapshots;
                     }
 
+                    if (_keyTableKind == KeyTableKind.Unknown)
+                        _keyTableKind = await KeyTable.DetectAsync(connection, token);
+
+                    if (KeyTable.CanContain(_keyTableKind, persistenceIds))
+                    {
+                        await AddLatestRowsByPosition(connection, persistenceIds, snapshots, token);
+                        return snapshots;
+                    }
+
                     if (connection.UseDateTime)
                     {
                         await AddLatestDateTimeRows(connection, persistenceIds, snapshots, token);
@@ -315,7 +325,54 @@ namespace Akka.Persistence.Sql.Snapshot
                 });
 
         /// <summary>
-        ///     SQL Server only. Every id has its own indexed top 1 query, so the cost does not depend on the number of
+        ///     Databases that can read all ids from one parameter. The statement is the same for any number of ids.
+        /// </summary>
+        private async Task AddLatestRowsByPosition(
+            AkkaDataConnection connection,
+            IReadOnlyList<string> persistenceIds,
+            Dictionary<string, Func<SelectedSnapshot>> snapshots,
+            CancellationToken token)
+        {
+            var ids = KeyTable.Create(connection, _keyTableKind, persistenceIds);
+
+            if (connection.UseDateTime)
+            {
+                var table = connection.GetTable<DateTimeSnapshotRow>();
+                var query =
+                    from id in ids
+                    from row in table
+                        .Where(r => r.PersistenceId == id.Value)
+                        .OrderByDescending(r => r.SequenceNumber)
+                        .Take(1)
+                    select new { id.Position, Row = row };
+
+                foreach (var found in await query.ToListAsync(token))
+                    snapshots[persistenceIds[(int)found.Position]] = () => _dateTimeSerializer.Deserialize(found.Row).Get();
+            }
+            else
+            {
+                var table = connection.GetTable<LongSnapshotRow>();
+                var query = _keyTableKind == KeyTableKind.SqliteJson
+                    // SQLite has no LATERAL, which the other query needs.
+                    ? from id in ids
+                      from row in table.Where(
+                          r => r.PersistenceId == id.Value &&
+                               r.SequenceNumber == table.Where(l => l.PersistenceId == id.Value).Max(l => l.SequenceNumber))
+                      select new { id.Position, Row = row }
+                    : from id in ids
+                      from row in table
+                          .Where(r => r.PersistenceId == id.Value)
+                          .OrderByDescending(r => r.SequenceNumber)
+                          .Take(1)
+                      select new { id.Position, Row = row };
+
+                foreach (var found in await query.ToListAsync(token))
+                    snapshots[persistenceIds[(int)found.Position]] = () => _longSerializer.Deserialize(found.Row).Get();
+            }
+        }
+
+        /// <summary>
+        ///     SQL Server only, if it can not read all ids from one parameter. Every id has its own indexed top 1 query, so the cost does not depend on the number of
         ///     older snapshots. Separately looking up the latest sequence numbers could also miss a snapshot that is
         ///     replaced in between, because the default isolation level does not read from a consistent view.
         /// </summary>
@@ -343,7 +400,7 @@ namespace Akka.Persistence.Sql.Snapshot
         }
 
         /// <summary>
-        ///     All other databases. Only reads the payload of the latest snapshots. Preferred over one top 1 query per
+        ///     All other databases that can not read all ids from one parameter. Only reads the payload of the latest snapshots. Preferred over one top 1 query per
         ///     id, which was slower on MySQL and had far less predictable run times on PostgreSQL, and over window
         ///     functions, which MySQL 5.7 does not have.
         /// </summary>
