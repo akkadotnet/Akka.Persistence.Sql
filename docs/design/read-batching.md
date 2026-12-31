@@ -243,7 +243,25 @@ The failures must be consecutive, and callers of a failed batch fail together. O
 
 Each queue has its own limit, so the limits add up. With candidate 1 at the same settings as snapshots, one ActorSystem with default settings could use 8 connections for snapshot loads, 8 for highest sequence numbers, 3 for journal writes and 100 for queries. Replay can use up to 50, less whatever the other recovery reads hold. Snapshot saves and all deletes come on top and have no limit.
 
-Queries are the largest part: `max-concurrent-queries` alone equals the usual pool size. That limit also leaks (verified by reading, not reproduced). When a request times out waiting for a permit, the `finally` block still returns one it never received (`Extensions/ConnectionFactoryExtensions.cs:121-129`). `QueryThrottler` then lowers its count and lets another query in (`Query/QueryThrottler.cs:179-209`). The limit therefore rises exactly when the system is overloaded. Fix this before relying on the throttler in candidates 3 and 4.
+Queries are the largest part: `max-concurrent-queries` alone equals the usual pool size. That limit also leaks, see below.
+
+### The permit leak
+
+**Verdict: fix (reproduced 2026-12-30).** When a query timed out waiting for a permit, the `finally` block in `ExecuteQueryWithTransactionAsync` still returned one. The throttler then lowered its count and let another query in, so the limit rose exactly when the system was overloaded. The fix and its tests are on the branch `fix/query-throttler-permit-leak`, which is based on `dev`.
+
+Test with 40 callers that keep querying for 2 seconds, a limit of 4, a wait of at most 200 ms and queries of 50 ms. One run each:
+
+| Database | Most queries at once, before | after |
+|---|---:|---:|
+| PostgreSQL | 32 | 4 |
+| SQL Server | 31 | 4 |
+| MySQL | 26 | 4 |
+
+SQLite can not run these transactions in parallel. There the tests check the permit count, which was wrong before and is right now.
+
+- **Returning a permit only after a successful Ask is not enough.** A grant that arrives just after the timeout would then never be returned, and the limit would shrink for good. A query that gives up now sends `CancelQueryStart` with its request, and the throttler takes a permit back only if it granted that request. The tests cover both directions.
+- **More queries time out under overload.** In the same test on PostgreSQL, 240 queries timed out after the fix and 28 before, and 144 completed where 942 did before. The leak had hidden that the limit was too low for the load. A system that relied on it needs a higher `max-concurrent-queries` or `query-throttle-timeout`.
+- **Not benchmarked.** A query that gets its permit exchanges the same messages with the throttler as before, so no difference is expected for a single reader.
 
 ## Measuring
 
@@ -263,5 +281,5 @@ Use SQLite, PostgreSQL and SQL Server, and check the query plan on MySQL. Compar
 1. Change `<` to `<=` for idle streams, with a statement-count test.
 2. Choose the query form for `HighestSequenceNr` per database, with 10 and 100,000 events per id, and find the cause of the slow `UNION ALL` runs on PostgreSQL.
 3. Batch `HighestSequenceNr` and benchmark it.
-4. Fix the permit leak, then add the check for live `EventsByPersistenceId`.
+4. Fix the permit leak (done, see [the permit leak](#the-permit-leak)), then add the check for live `EventsByPersistenceId`.
 5. Decide on replay, tag checks and shared persistence ids from measurements.
