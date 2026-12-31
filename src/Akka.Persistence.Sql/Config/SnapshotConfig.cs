@@ -4,6 +4,7 @@
 //  </copyright>
 // -----------------------------------------------------------------------
 
+using System;
 using System.Data;
 using Akka.Persistence.Sql.Extensions;
 using LinqToDB;
@@ -17,6 +18,39 @@ namespace Akka.Persistence.Sql.Config
 
         public bool SqlCommonCompatibilityMode { get; }
         public int Parallelism { get; } = 0;
+    }
+
+    /// <summary>
+    ///     Settings of the queue that combines concurrent reads of the latest snapshot of different persistence ids.
+    /// </summary>
+    public sealed class LatestSnapshotBatchingConfig
+    {
+        public LatestSnapshotBatchingConfig(bool enabled, int parallelism, int batchSize)
+        {
+            if (parallelism < 1)
+                throw new ArgumentOutOfRangeException(nameof(parallelism), parallelism, "latest-snapshot-batching.parallelism must be at least 1.");
+            if (batchSize < 1)
+                throw new ArgumentOutOfRangeException(nameof(batchSize), batchSize, "latest-snapshot-batching.batch-size must be at least 1.");
+
+            Enabled = enabled;
+            Parallelism = parallelism;
+            BatchSize = batchSize;
+        }
+
+        /// <summary>
+        ///     If false, every read runs its own query on its own connection.
+        /// </summary>
+        public bool Enabled { get; }
+
+        /// <summary>
+        ///     Maximum number of queries, and so connections, running at the same time. SQLite always uses 1.
+        /// </summary>
+        public int Parallelism { get; }
+
+        /// <summary>
+        ///     Maximum number of reads combined into one query.
+        /// </summary>
+        public int BatchSize { get; }
     }
 
     public class SnapshotConfig : IProviderConfig<SnapshotTableConfiguration>
@@ -41,6 +75,10 @@ namespace Akka.Persistence.Sql.Config
             WarnOnAutoInitializeFail = config.GetBoolean("warn-on-auto-init-fail");
             ReadIsolationLevel = config.GetIsolationLevel("read-isolation-level");
             WriteIsolationLevel = config.GetIsolationLevel("write-isolation-level");
+            LatestSnapshotBatching = new LatestSnapshotBatchingConfig(
+                enabled: config.GetBoolean("latest-snapshot-batching.enabled", true),
+                parallelism: config.GetInt("latest-snapshot-batching.parallelism", 8),
+                batchSize: config.GetInt("latest-snapshot-batching.batch-size", 25));
             DataOptions = null;
         }
 
@@ -57,6 +95,7 @@ namespace Akka.Persistence.Sql.Config
             bool warnOnAutoInitializeFail,
             IsolationLevel writeIsolationLevel,
             IsolationLevel readIsolationLevel,
+            LatestSnapshotBatchingConfig latestSnapshotBatching,
             DataOptions? dataOptions)
         {
             TableConfig = tableConfig;
@@ -71,6 +110,7 @@ namespace Akka.Persistence.Sql.Config
             WarnOnAutoInitializeFail = warnOnAutoInitializeFail;
             WriteIsolationLevel = writeIsolationLevel;
             ReadIsolationLevel = readIsolationLevel;
+            LatestSnapshotBatching = latestSnapshotBatching;
             DataOptions = dataOptions;
         }
         
@@ -105,6 +145,8 @@ namespace Akka.Persistence.Sql.Config
 
         public IsolationLevel ReadIsolationLevel { get; }
 
+        public LatestSnapshotBatchingConfig LatestSnapshotBatching { get; }
+
         public SnapshotConfig WithDataOptions(DataOptions dataOptions)
             => Copy(dataOptions: dataOptions);
 
@@ -121,6 +163,7 @@ namespace Akka.Persistence.Sql.Config
             bool? warnOnAutoInitializeFail = null,
             IsolationLevel? writeIsolationLevel = null,
             IsolationLevel? readIsolationLevel = null,
+            LatestSnapshotBatchingConfig? latestSnapshotBatching = null,
             DataOptions? dataOptions = null)
             => new(
                 tableConfig ?? TableConfig,
@@ -135,6 +178,7 @@ namespace Akka.Persistence.Sql.Config
                 warnOnAutoInitializeFail ?? WarnOnAutoInitializeFail,
                 writeIsolationLevel ?? WriteIsolationLevel,
                 readIsolationLevel ?? ReadIsolationLevel,
+                latestSnapshotBatching ?? LatestSnapshotBatching,
                 dataOptions ?? DataOptions);
     }
 }
