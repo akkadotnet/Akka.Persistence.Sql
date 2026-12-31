@@ -196,9 +196,7 @@ Provider name: PostgreSQL.15
 
 ## Latest Snapshot Load Performance
 
-> These numbers were measured before waiting reads were divided evenly over the free queries. They have to be measured again.
-
-Time until all of a number of readers that start at the same time have loaded the latest snapshot of a different persistence id, with `latest-snapshot-batching` off (separate) and on (batched, `parallelism = 8`, `batch-size = 25`). 1,000 persistence ids with 3 snapshots of 2,000 bytes each. Mean of 20 iterations, one run, December 30th, 2026.
+Time until all of a number of readers that start at the same time have loaded the latest snapshot of a different persistence id, before `latest-snapshot-batching` was added (separate) and with its default settings (batched). 1,000 persistence ids with 3 snapshots of 2,000 bytes each. Every round is the mean of 20 iterations, and the table shows the median of three rounds, December 31st, 2026.
 
 ```
 BenchmarkDotNet v0.15.8, Windows 11 (10.0.22631.6199/23H2)
@@ -206,40 +204,52 @@ AMD Ryzen 9 7945HX, 1 CPU, 32 logical and 16 physical cores
 .NET SDK 10.0.405, .NET 10.0.16, X64 RyuJIT, Server GC
 ```
 
-PostgreSQL and SQL Server 2022 run in Docker on the same machine, SQLite uses a file in WAL mode.
+PostgreSQL, SQL Server 2022 and MySQL 8 run in Docker on the same machine, SQLite uses a file in WAL mode. Connections are the highest number that was open in any round.
 
 | Database   | Readers | Separate (ms) | Batched (ms) | Batched / separate | Connections separate | Connections batched |
-|:-----------|--------:|--------------:|-------------:|-------------------:|---------------------:|--------------------:|
-| SQLite     | 1       | 0.111         | 0.122        | 1.10               | -                    | -                   |
-| SQLite     | 16      | 1.49          | 0.65         | 0.44               | -                    | -                   |
-| SQLite     | 50      | 4.56          | 1.54         | 0.34               | -                    | -                   |
-| SQLite     | 256     | 23.8          | 6.78         | 0.29               | -                    | -                   |
-| PostgreSQL | 1       | 1.03          | 1.05         | 1.03               | 1                    | 1                   |
-| PostgreSQL | 16      | 2.71          | 3.16         | 1.17               | 16                   | 8                   |
-| PostgreSQL | 50      | 6.71          | 3.58         | 0.53               | 50                   | 8                   |
-| PostgreSQL | 256     | 31.3          | 6.91         | 0.22               | 100                  | 8                   |
-| SQL Server | 1       | 1.60          | 1.63         | 1.02               | 1                    | 1                   |
-| SQL Server | 16      | 10.5          | 4.18         | 0.40               | 7                    | 8                   |
-| SQL Server | 50      | 31.4          | 5.03         | 0.16               | 11                   | 8                   |
-| SQL Server | 256     | 154           | 9.75         | 0.06               | 23                   | 8                   |
+|:--|--:|--:|--:|--:|--:|--:|
+| SQLite | 1 | 0.116 | 0.130 | 1.11 | - | - |
+| SQLite | 16 | 1.58 | 0.595 | 0.38 | - | - |
+| SQLite | 50 | 4.87 | 1.21 | 0.25 | - | - |
+| SQLite | 256 | 24.4 | 4.21 | 0.17 | - | - |
+| SQLite | 1 to 100 | 4.81 | 1.10 | 0.23 | - | - |
+| PostgreSQL | 1 | 1.07 | 1.05 | 0.98 | 1 | 1 |
+| PostgreSQL | 16 | 2.88 | 2.23 | 0.77 | 16 | 8 |
+| PostgreSQL | 50 | 7.17 | 3.14 | 0.44 | 50 | 8 |
+| PostgreSQL | 256 | 31.5 | 6.01 | 0.19 | 100 | 8 |
+| PostgreSQL | 1 to 100 | 7.18 | 2.92 | 0.41 | 78 | 8 |
+| SQL Server | 1 | 1.74 | 1.72 | 0.99 | 1 | 1 |
+| SQL Server | 16 | 11.2 | 3.50 | 0.31 | 8 | 8 |
+| SQL Server | 50 | 33.2 | 4.69 | 0.14 | 11 | 8 |
+| SQL Server | 256 | 161 | 8.29 | 0.05 | 23 | 8 |
+| SQL Server | 1 to 100 | 31.1 | 4.42 | 0.14 | 12 | 8 |
+| MySQL | 1 | 2.68 | 2.73 | 1.02 | 1 | 1 |
+| MySQL | 16 | 5.24 | 5.35 | 1.02 | 16 | 8 |
+| MySQL | 50 | 9.31 | 7.89 | 0.85 | 50 | 8 |
+| MySQL | 256 | 32.9 | 14.2 | 0.43 | 100 | 8 |
+| MySQL | 1 to 100 | 9.70 | 7.27 | 0.75 | 100 | 8 |
 
-Batching can be slower when there are only slightly more readers than `parallelism`, as with 16 readers on PostgreSQL. The first 8 reads run alone, and the others have to wait for one of them to finish.
+"1 to 100" are bursts of a random size.
+
+A single reader gains nothing from batching, and neither do 16 readers on MySQL, except that they use fewer connections.
 
 ### Choosing `parallelism`
 
-Batched time in ms for different values of `latest-snapshot-batching.parallelism`, on the same machine. Separate is the mean of the three runs. SQLite uses 1 by default and is not included.
+Batched time in ms for different values of `latest-snapshot-batching.parallelism`, on the same machine. 8 is the median of three rounds, 16 and 32 are one round. SQLite uses 1 by default and is not included.
 
-| Database   | Readers | Separate | 8        | 16       | 32   |
-|:-----------|--------:|---------:|---------:|---------:|-----:|
-| PostgreSQL | 1       | 1.02     | 1.02     | 1.03     | 1.04 |
-| PostgreSQL | 16      | 2.75     | 3.11     | 2.12     | 2.10 |
-| PostgreSQL | 50      | 6.80     | **3.65** | 3.97     | 4.17 |
-| PostgreSQL | 256     | 32.3     | 7.01     | **5.97** | 7.50 |
-| SQL Server | 1       | 1.63     | 1.61     | 1.64     | 1.65 |
-| SQL Server | 16      | 10.9     | 4.23     | 3.54     | 3.59 |
-| SQL Server | 50      | 31.9     | **5.11** | 6.05     | 7.49 |
-| SQL Server | 256     | 161      | 10.2     | **9.05** | 11.5 |
+| Database   | Readers  | 8        | 16       | 32   |
+|:-----------|---------:|---------:|---------:|-----:|
+| PostgreSQL | 1        | 1.05     | 1.07     | 1.05 |
+| PostgreSQL | 16       | 2.23     | 2.17     | 2.20 |
+| PostgreSQL | 50       | 3.14     | 3.18     | 3.49 |
+| PostgreSQL | 256      | 6.01     | **5.43** | 5.69 |
+| PostgreSQL | 1 to 100 | 2.92     | 2.86     | 3.14 |
+| SQL Server | 1        | 1.72     | 1.85     | 1.83 |
+| SQL Server | 16       | 3.50     | 3.69     | 3.79 |
+| SQL Server | 50       | **4.69** | 5.65     | 6.84 |
+| SQL Server | 256      | 8.29     | **7.89** | 9.97 |
+| SQL Server | 1 to 100 | **4.42** | 5.25     | 6.79 |
 
-The default of 8 is the fastest with 50 readers, the default limit of concurrent recoveries, and uses the fewest connections. 16 can be better if many more actors recover at the same time. 32 had no advantage.
+The default of 8 uses the fewest connections, and is the fastest on SQL Server with 50 readers, the default limit of concurrent recoveries. 16 can be slightly better if many more actors recover at the same time. 32 had no advantage.
 
 To run this benchmark, see the README of the `Akka.Persistence.Sql.Benchmarks` project.
