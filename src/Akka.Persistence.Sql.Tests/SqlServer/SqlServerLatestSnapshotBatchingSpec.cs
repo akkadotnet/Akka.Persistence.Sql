@@ -19,5 +19,7 @@ namespace Akka.Persistence.Sql.Tests.SqlServer
         public SqlServerLatestSnapshotBatchingSpec(ITestOutputHelper output, SqlServerContainer fixture) : base(output, fixture)
         {
         }
+
+        protected override string TurkishCollationSql => "ALTER DATABASE CURRENT COLLATE Turkish_CI_AS";
     }
 }

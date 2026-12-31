@@ -7,7 +7,6 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
-using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -25,11 +24,6 @@ namespace Akka.Persistence.Sql.Snapshot
 {
     public class ByteArraySnapshotDao : ISnapshotDao, IDisposable
     {
-        // At least as loose as the default collations of the supported databases, which can ignore case and accents.
-        private static readonly StringComparer LooseComparer = StringComparer.Create(
-            CultureInfo.InvariantCulture,
-            CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace | CompareOptions.IgnoreKanaType | CompareOptions.IgnoreWidth);
-
         private readonly AkkaPersistenceDataConnectionFactory _connectionFactory;
         private readonly ByteArrayDateTimeSnapshotSerializer _dateTimeSerializer;
         private readonly BatchedReadQueue<string, Func<SelectedSnapshot>>? _latestSnapshotQueue;
@@ -223,11 +217,17 @@ namespace Akka.Persistence.Sql.Snapshot
                     (connection, token) => ReadLatestSnapshotAsync(connection, persistenceId, token));
             }
 
+            if (deserialize is null)
+                return Option<SelectedSnapshot>.None;
+
             // Deserialized here and not in the queue: it does not hold up other reads, a snapshot that can not be
-            // deserialized only fails its own caller, and callers never share a (possibly mutable) snapshot instance.
-            return deserialize is not null
-                ? deserialize()
-                : Option<SelectedSnapshot>.None;
+            // deserialized only fails its own caller, and callers do not share the deserialized instance.
+            var snapshot = deserialize();
+
+            // Akka's serializer for byte arrays returns the payload itself, which callers with the same id do share.
+            return _latestSnapshotQueue is not null && snapshot.Snapshot is byte[] bytes
+                ? new SelectedSnapshot(snapshot.Metadata, bytes.ToArray())
+                : snapshot;
         }
 
         private async Task<Func<SelectedSnapshot>?> ReadLatestSnapshotAsync(
@@ -280,17 +280,26 @@ namespace Akka.Persistence.Sql.Snapshot
 
                     if (connection.UseDateTime)
                     {
-                        foreach (var row in await LatestDateTimeRows(connection, persistenceIds).ToListAsync(token))
-                            snapshots[row.PersistenceId] = () => _dateTimeSerializer.Deserialize(row).Get();
-                    }
-                    else
-                    {
-                        foreach (var row in await LatestLongRows(connection, persistenceIds).ToListAsync(token))
-                            snapshots[row.PersistenceId] = () => _longSerializer.Deserialize(row).Get();
+                        await AddLatestDateTimeRows(connection, persistenceIds, snapshots, token);
+                        return snapshots;
                     }
 
-                    foreach (var persistenceId in MatchedByCollationOnly(persistenceIds, snapshots.Keys))
-                        await AddLatestSnapshot(persistenceId);
+                    // The database may treat ids as equal that are different strings in .NET, for example with the
+                    // case insensitive default collation of MySQL. It then returns one row for several ids, so ids
+                    // without a row have to be read again, until the database confirms that they have none.
+                    var missing = persistenceIds;
+                    while (missing.Count > 0 && await AddLatestLongRows(connection, missing, snapshots, token))
+                    {
+                        var stillMissing = missing.Where(id => !snapshots.ContainsKey(id)).ToList();
+                        if (stillMissing.Count == missing.Count)
+                        {
+                            foreach (var persistenceId in stillMissing)
+                                await AddLatestSnapshot(persistenceId);
+                            break;
+                        }
+
+                        missing = stillMissing;
+                    }
 
                     return snapshots;
 
@@ -307,31 +316,45 @@ namespace Akka.Persistence.Sql.Snapshot
         ///     older snapshots. Separately looking up the latest sequence numbers could also miss a snapshot that is
         ///     replaced in between, because the default isolation level does not read from a consistent view.
         /// </summary>
-        private static IQueryable<DateTimeSnapshotRow> LatestDateTimeRows(
+        private async Task AddLatestDateTimeRows(
             AkkaDataConnection connection,
-            IReadOnlyList<string> persistenceIds)
+            IReadOnlyList<string> persistenceIds,
+            Dictionary<string, Func<SelectedSnapshot>> snapshots,
+            CancellationToken token)
         {
             var table = connection.GetTable<DateTimeSnapshotRow>();
-            return persistenceIds
+            var rows = await persistenceIds
                 .Select(
-                    persistenceId => table
+                    (persistenceId, index) => table
                         .Where(r => r.PersistenceId == persistenceId)
                         .OrderByDescending(r => r.SequenceNumber)
-                        .Take(1))
-                .Aggregate((queries, query) => queries.Concat(query));
+                        .Take(1)
+                        .Select(r => new { Index = index, Row = r }))
+                .Aggregate((queries, query) => queries.Concat(query))
+                .ToListAsync(token);
+
+            // The id of the row can be a different string than the requested id, depending on the collation.
+            foreach (var row in rows)
+                snapshots[persistenceIds[row.Index]] = () => _dateTimeSerializer.Deserialize(row.Row).Get();
         }
 
         /// <summary>
         ///     All other databases. Only reads the payload of the latest snapshots. Preferred over one top 1 query per
-        ///     id, which had far less predictable run times on PostgreSQL, and over window functions, which MySQL 5.7
-        ///     does not have.
+        ///     id, which was slower on MySQL and had far less predictable run times on PostgreSQL, and over window
+        ///     functions, which MySQL 5.7 does not have.
         /// </summary>
-        private static IQueryable<LongSnapshotRow> LatestLongRows(
+        /// <returns>
+        ///     False if none of the ids has a snapshot. Otherwise, <paramref name="snapshots"/> can also contain ids
+        ///     that were not requested, or not contain a requested id that has a snapshot.
+        /// </returns>
+        private async Task<bool> AddLatestLongRows(
             AkkaDataConnection connection,
-            IReadOnlyList<string> persistenceIds)
+            IReadOnlyList<string> persistenceIds,
+            Dictionary<string, Func<SelectedSnapshot>> snapshots,
+            CancellationToken token)
         {
             var table = connection.GetTable<LongSnapshotRow>();
-            return table
+            var rows = await table
                 .Where(KeyFilter.AnyOf((LongSnapshotRow r) => r.PersistenceId, persistenceIds))
                 .GroupBy(r => r.PersistenceId)
                 .Select(g => new { PersistenceId = g.Key, SequenceNumber = g.Max(r => r.SequenceNumber) })
@@ -339,27 +362,12 @@ namespace Akka.Persistence.Sql.Snapshot
                     table,
                     latest => new { latest.PersistenceId, latest.SequenceNumber },
                     row => new { row.PersistenceId, row.SequenceNumber },
-                    (_, row) => row);
-        }
+                    (_, row) => row)
+                .ToListAsync(token);
 
-        /// <summary>
-        ///     The database may treat ids as equal that are different strings in .NET, for example with the case
-        ///     insensitive default collations of SQL Server and MySQL. The rows of such ids can not be assigned to
-        ///     their readers, who have to run their own query to get the same answer as without batching.
-        /// </summary>
-        private static List<string> MatchedByCollationOnly(
-            IReadOnlyList<string> requestedIds,
-            ICollection<string> returnedIds)
-        {
-            var missing = requestedIds.Where(id => !returnedIds.Contains(id)).ToList();
-            if (missing.Count == 0 || returnedIds.Count == 0)
-                return [];
-
-            if (returnedIds.Except(requestedIds).Any())
-                return missing;
-
-            var similarIds = returnedIds.Select(id => id.TrimEnd()).ToHashSet(LooseComparer);
-            return missing.Where(id => similarIds.Contains(id.TrimEnd())).ToList();
+            foreach (var row in rows)
+                snapshots[row.PersistenceId] = () => _longSerializer.Deserialize(row).Get();
+            return rows.Count > 0;
         }
 
         public async Task<Option<SelectedSnapshot>> SnapshotForMaxTimestampAsync(

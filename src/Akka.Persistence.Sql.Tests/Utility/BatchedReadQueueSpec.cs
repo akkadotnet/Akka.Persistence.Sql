@@ -185,6 +185,22 @@ namespace Akka.Persistence.Sql.Tests.Utility
                 Deadline);
         }
 
+        [Fact(DisplayName = "Requests that are waiting when the stream stops are rejected")]
+        public async Task StoppedStreamWithWaitingRequests()
+        {
+            var materializer = ActorMaterializer.Create(Sys);
+            using var queue = CreateQueue(parallelism: 1, batchSize: 2, materializer);
+            await Block(queue);
+            // Two requests fill the batch that waits inside the stream, the third one stays in the channel.
+            var waiting = new[] { "a", "b", "c" }.Select(key => queue.ReadAsync(key, CancellationToken.None)).ToArray();
+            await Task.Delay(200);
+
+            materializer.Shutdown();
+
+            foreach (var request in waiting)
+                await Assert.ThrowsAsync<InvalidOperationException>(() => request.WaitAsync(Deadline));
+        }
+
         protected override void AfterAll()
         {
             _shutdown.Cancel();

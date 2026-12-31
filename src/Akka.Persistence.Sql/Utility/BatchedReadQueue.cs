@@ -30,6 +30,7 @@ namespace Akka.Persistence.Sql.Utility
         private readonly Func<IReadOnlyList<TKey>, CancellationToken, Task<IReadOnlyDictionary<TKey, TResult>>> _read;
         private readonly Channel<Request> _requests;
         private readonly CancellationToken _shutdownToken;
+        private readonly Task _terminated;
 
         /// <param name="parallelism">Maximum number of reads running at the same time.</param>
         /// <param name="maxBatchSize">Maximum number of requests answered by one read.</param>
@@ -49,7 +50,7 @@ namespace Akka.Persistence.Sql.Utility
             _shutdownToken = shutdownToken;
             _requests = Channel.CreateUnbounded<Request>(new UnboundedChannelOptions { SingleReader = true });
 
-            var terminated = Source.ChannelReader(_requests.Reader)
+            _terminated = Source.ChannelReader(_requests.Reader)
                 .Batch(
                     maxBatchSize,
                     first => new List<Request> { first },
@@ -65,8 +66,8 @@ namespace Akka.Persistence.Sql.Utility
                 .To(Sink.Ignore<Done>())
                 .Run(materializer);
 
-            terminated.ContinueWith(
-                task => RejectQueued(task.Exception?.GetBaseException()),
+            _terminated.ContinueWith(
+                task => _requests.Writer.TryComplete(task.Exception?.GetBaseException()),
                 CancellationToken.None,
                 TaskContinuationOptions.None,
                 TaskScheduler.Default);
@@ -83,9 +84,14 @@ namespace Akka.Persistence.Sql.Utility
 
             var request = new Request(key, cancellationToken);
             if (!_requests.Writer.TryWrite(request))
-                throw QueueClosed(null);
+                throw QueueClosed();
 
-            return await request.Completion.Task.WaitAsync(cts.Token);
+            // A stream that stops drops the requests it has not started to read, and nothing completes them.
+            await Task.WhenAny(request.Completion.Task, _terminated).WaitAsync(cts.Token);
+            if (!request.Completion.Task.IsCompleted)
+                throw QueueClosed();
+
+            return await request.Completion.Task;
         }
 
         public void Dispose()
@@ -161,15 +167,8 @@ namespace Akka.Persistence.Sql.Utility
             }
         }
 
-        private void RejectQueued(Exception? cause)
-        {
-            _requests.Writer.TryComplete();
-            while (_requests.Reader.TryRead(out var request))
-                request.Fail(QueueClosed(cause));
-        }
-
-        private static InvalidOperationException QueueClosed(Exception? cause)
-            => new("Failed to enqueue read, the read queue was closed.", cause);
+        private InvalidOperationException QueueClosed()
+            => new("Failed to read, the read queue was closed.", _terminated.Exception?.GetBaseException());
 
         private sealed class Request
         {

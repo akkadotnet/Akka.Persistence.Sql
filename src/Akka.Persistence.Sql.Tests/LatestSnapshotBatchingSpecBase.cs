@@ -6,6 +6,7 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Data.Common;
 using System.Linq;
 using System.Threading;
@@ -19,6 +20,7 @@ using Akka.Persistence.Sql.Tests.Common.Containers;
 using Akka.Streams;
 using LinqToDB;
 using LinqToDB.Async;
+using LinqToDB.Data;
 using LinqToDB.Interceptors;
 using Xunit;
 
@@ -39,6 +41,11 @@ namespace Akka.Persistence.Sql.Tests
             if (!container.InitializeDbAsync().Wait(TimeSpan.FromSeconds(10)))
                 throw new Exception("Failed to clean up database in 10 seconds");
         }
+
+        /// <summary>
+        ///     Makes a Turkish collation the default of the current database, or null if there is no such default.
+        /// </summary>
+        protected virtual string? TurkishCollationSql => null;
 
         [Fact(DisplayName = "Concurrent readers should each get their own latest snapshot, or none")]
         public async Task ConcurrentReaders()
@@ -91,6 +98,41 @@ namespace Akka.Persistence.Sql.Tests
 
             for (var round = 0; round < 20; round++)
                 Assert.Equal(expected, await Task.WhenAll(ids.Select(id => Read(batched, id))).WaitAsync(Deadline));
+        }
+
+        [Fact(DisplayName = "Batched readers should find ids that only the collation of the database considers equal")]
+        public async Task DatabaseCollation()
+        {
+            if (TurkishCollationSql is null)
+                return;
+
+            await using (var connection = new DataConnection(new DataOptions().UseConnectionString(_container.ProviderName, _container.ConnectionString + ";Pooling=false")))
+                await connection.ExecuteAsync(TurkishCollationSql);
+            using var batched = await CreateDao();
+            using var separate = await CreateDao(batching: false);
+            await Save(separate, "I", 1);
+
+            // The Turkish dotless i is the lower case of I, which no culture independent comparison knows.
+            // The first two readers take both read slots, so the last two share a batch.
+            var ids = new[] { "none", "other", "I", "\u0131" };
+            Assert.Equal("I@1", await Read(separate, "\u0131"));
+            for (var round = 0; round < 20; round++)
+                Assert.Equal([null, null, "I@1", "I@1"], await Task.WhenAll(ids.Select(id => Read(batched, id))).WaitAsync(Deadline));
+        }
+
+        [Fact(DisplayName = "Readers of the same id should not share a mutable snapshot")]
+        public async Task SameId()
+        {
+            using var dao = await CreateDao();
+            await dao.SaveAsync(new SnapshotMetadata("pid", 1, DateTime.UtcNow), new byte[] { 1, 2, 3 }, CancellationToken.None);
+
+            var snapshots = await Task.WhenAll(
+                    Enumerable.Range(0, 50).Select(_ => dao.LatestSnapshotAsync("pid", CancellationToken.None)))
+                .WaitAsync(Deadline);
+
+            // Akka's serializer for byte arrays returns the array it is given.
+            Assert.Equal(50, snapshots.Select(s => s.Value.Snapshot).Distinct(ReferenceEqualityComparer.Instance).Count());
+            Assert.All(snapshots, s => Assert.Equal(new byte[] { 1, 2, 3 }, s.Value.Snapshot));
         }
 
         [Fact(DisplayName = "A snapshot that can not be deserialized should only fail its own reader")]
@@ -159,7 +201,7 @@ namespace Akka.Persistence.Sql.Tests
                           provider-name = "{{_container.ProviderName}}"
                           latest-snapshot-batching {
                               enabled = {{(batching ? "on" : "off")}}
-                              parallelism = 4
+                              parallelism = 2
                           }
                           """)
                     .WithFallback(SqlPersistence.DefaultSnapshotConfiguration));

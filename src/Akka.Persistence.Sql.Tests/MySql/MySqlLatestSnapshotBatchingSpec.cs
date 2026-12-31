@@ -19,5 +19,7 @@ namespace Akka.Persistence.Sql.Tests.MySql
         public MySqlLatestSnapshotBatchingSpec(ITestOutputHelper output, MySqlContainer fixture) : base(output, fixture)
         {
         }
+
+        protected override string TurkishCollationSql => "ALTER DATABASE COLLATE utf8mb4_tr_0900_ai_ci";
     }
 }
