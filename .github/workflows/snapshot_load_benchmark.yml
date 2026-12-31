@@ -6,7 +6,9 @@ on:
     paths:
       - 'src/Akka.Persistence.Sql/Snapshot/**'
       - 'src/Akka.Persistence.Sql/Utility/BatchedReadQueue.cs'
+      - 'src/Akka.Persistence.Sql/Utility/FairShareBatchReader.cs'
       - 'src/Akka.Persistence.Sql/Utility/KeyFilter.cs'
+      - 'src/Akka.Persistence.Sql/Utility/KeyTable.cs'
       - 'src/Akka.Persistence.Sql.Benchmarks/SnapshotLoad/**'
       - '.github/workflows/snapshot_load_benchmark.yml'
   workflow_dispatch:
