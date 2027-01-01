@@ -4,10 +4,10 @@ PR 434 batches one read: the latest snapshot. This document looks at every other
 
 ## Recommendation
 
-1. **Batch `HighestSequenceNr` next.** Every recovery runs it, right after the snapshot read that PR 434 bounds. Its key and result are both tiny, so batching costs little memory. PostgreSQL, SQL Server and SQLite can reuse `KeyTable` from PR 434, which sends all ids in one parameter; see [the query shape](#query-shape-for-new-batches).
+1. **Work on `HighestSequenceNr` next, and batch it if that wins the comparison.** Every recovery runs it, right after the snapshot read that PR 434 bounds. Its key and result are both tiny, so batching costs little memory. PostgreSQL, SQL Server and SQLite can reuse `KeyTable` from PR 434, which sends all ids in one parameter; see [the query shape](#query-shape-for-new-batches). Compare it with only moving the read to the thread pool, also with network latency: with 5 ms added, that was faster than batching for a burst of 50 snapshot reads, and on PostgreSQL batching was slower than separate reads. See [the comparison](#where-the-gain-comes-from).
 2. **Separately, stop idle tag and all-events streams from querying.** A `<` that can be `<=` in `SqlReadJournal` makes every caught-up stream run a query that cannot return rows. This is not batching, but it is the smallest change here and removes the most queries on an idle system. **Measured: build it**, see [the results](#2-idle-tag-and-all-events-streams).
 
-After those, consider live `EventsByPersistenceId` polling, which can reuse the query from step 1. Do not batch event replay without measurements. A concurrency limit is the simplest way to bound its connections, but it is not expected to make replay faster.
+After those, consider live `EventsByPersistenceId` polling, which can reuse the query from step 1. Do not batch event replay without measurements. A concurrency limit is the simplest way to bound its connections, but it can make replay slower.
 
 ### How to read the claims
 
@@ -49,26 +49,62 @@ Benchmark, default settings, 3 snapshots of 2,000 bytes per id, databases on the
 
 A single reader gains nothing. On SQLite it takes about 0.015 ms longer. MySQL gains least. It is also the one database here that still gets one parameter per id, but the benchmark does not show whether that is the reason.
 
-**Part of the gain does not come from combining queries.** The snapshot store actor starts separate reads one after another and runs the synchronous part of each. The queue moves that work to the thread pool. A separate experiment measured this alone, with `Task.Run` around every read, no limit and no combining. It also measured the limit alone, with 8 reads at a time and one id each (1 at a time on SQLite). One run on the same machine, not part of PR 434, mean ms:
+### Where the gain comes from
 
-| Database | Readers | Separate | Offloaded only | Limited only |
+A large part of the gain does not come from combining queries. The snapshot store actor starts separate reads one after another and runs the synchronous part of each. The queue moves that work to the thread pool. A separate experiment, not part of PR 434, compared this at commit `652ca73` with the same payload. Mean ms until a burst of readers has finished, one run:
+
+- **Separate:** the code before PR 434.
+- **Offloaded:** every read starts with `Task.Run`, without a limit and without combining.
+- **Batched:** the queue with its default settings.
+
+"1 to 100" are bursts of a random size.
+
+| Database | Readers | Separate | Offloaded | Batched |
 |---|---:|---:|---:|---:|
-| PostgreSQL | 50 | 6.58 | 3.59 | 9.42 |
-| PostgreSQL | 256 | 29.8 | 12.7 | 44.0 |
-| PostgreSQL, 5 ms added round trip | 50 | 15.6 | 14.0 | 81.0 |
-| SQL Server | 50 | 32.8 | 8.86 | 15.0 |
-| SQL Server | 256 | 163 | 43.5 | 72.3 |
-| SQL Server, 5 ms added round trip | 50 | 300 | 24.0 | 124 |
-| SQLite | 50 | 4.65 | not run | 4.92 |
+| PostgreSQL | 1 | 0.97 | 0.98 | 0.96 |
+| PostgreSQL | 16 | 2.65 | 2.03 | 2.13 |
+| PostgreSQL | 50 | 6.52 | 3.55 | 3.04 |
+| PostgreSQL | 1 to 100 | 6.30 | 3.65 | 2.84 |
+| PostgreSQL | 256 | 30.3 | 12.4 | 5.80 |
+| SQL Server | 1 | 1.66 | 1.62 | 1.62 |
+| SQL Server | 16 | 10.6 | 3.50 | 3.34 |
+| SQL Server | 50 | 31.5 | 8.83 | 4.71 |
+| SQL Server | 1 to 100 | 31.2 | 9.07 | 4.27 |
+| SQL Server | 256 | 162 | 43.7 | 8.61 |
+| SQLite | 50 | 4.55 | not run | 0.89 |
+
+With 5 ms added to every round trip, and also with a parallelism of 16:
+
+| Database | Readers | Separate | Offloaded | Batched | Batched, 16 |
+|---|---:|---:|---:|---:|---:|
+| PostgreSQL | 1 | 11.3 | 11.3 | 11.3 | 11.3 |
+| PostgreSQL | 8 | 11.9 | 11.9 | 11.9 | 12.1 |
+| PostgreSQL | 16 | 12.5 | 12.4 | 16.0 | 12.4 |
+| PostgreSQL | 50 | 15.7 | 13.8 | 23.4 | 22.8 |
+| PostgreSQL | 1 to 100 | 16.3 | 14.2 | 21.8 | 20.3 |
+| SQL Server | 1 | 17.1 | 17.3 | 17.1 | 17.0 |
+| SQL Server | 8 | 57.3 | 17.9 | 18.0 | 18.0 |
+| SQL Server | 16 | 104 | 18.6 | 24.5 | 18.6 |
+| SQL Server | 50 | 299 | 23.2 | 34.7 | 33.7 |
+| SQL Server | 1 to 100 | 305 | 34.4 | 32.5 | 30.7 |
+
+With 50 readers, Offloaded used 50 connections and 50 statements, and Batched used 8 connections and 10 statements.
 
 What follows for other reads:
 
-- **Combining adds to offloading.** At 50 readers, offloading alone took 0.55 of the time of separate reads on PostgreSQL and 0.27 on SQL Server. Batching took 0.44 and 0.14. These ratios come from different runs, so the comparison is rough. Offloading alone also used 50 connections, where batching used 8.
-- **Compare every candidate with offloading alone.** It needs no new SQL.
-- **A limit without combining does not pay for itself.** On PostgreSQL it was slower than separate reads, and on SQL Server slower than offloading alone. On SQLite it gained nothing.
-- **Never offload on SQLite without a limit.** 16 readers took 2.3 seconds in place of 1.5 ms.
+- **Without added latency, combining is worth its SQL for larger bursts.** With 50 readers it took about half the time of offloading on SQL Server and 14% less on PostgreSQL. With 16 readers the two were about equal.
+- **With latency, batching can be slower than separate reads.** On PostgreSQL with 5 ms it took 28% longer with 16 readers and 49% longer with 50. On SQL Server it was still about 9 times as fast as separate reads with 50 readers, but offloading was faster.
+- **The reason is a second round of reads.** The first reads of a burst start before the other requests have arrived, and those have to wait for one of them to finish. A parallelism of 16 therefore helps a burst of 16, and hardly changes one of 50.
+- **Where the loss begins is not measured.** A straight line between the results with 0 and 5 ms puts it at about 0.6 ms per round trip with 16 readers on PostgreSQL, and at 1.5 to 2 ms with 50 readers and with random bursts.
+- **Fewer round trips per read would help every variant.** A single read takes two on PostgreSQL and three on SQL Server, because it runs in a transaction. Without an explicit transaction there could be one (expected). The isolation level has to stay the same.
+- **Compare every candidate with offloading alone, with and without latency.** It needs no new SQL. Its price is that connections are not bounded.
+- **Never offload on SQLite without a limit.** In an earlier run, 16 readers took 2.3 seconds in place of 1.5 ms.
 
-**Batching with network latency is an open question.** With 5 ms added, an earlier version of the queue took 24 ms for 50 readers on PostgreSQL, where separate reads took 16 ms. Requests that did not fit in the first reads had to wait for another round trip. The current queue spreads a burst more evenly, but has not been measured with added latency.
+The earlier run used the previous version of the queue (`919d8ba`). It also measured a limit alone: 8 reads at a time (1 on SQLite) with one id each. With 50 readers this took 9.42 ms in place of 6.58 ms for separate reads on PostgreSQL, 15.0 in place of 32.8 on SQL Server, where offloading took 8.86, and 4.92 in place of 4.65 on SQLite.
+
+The experiment did not cover MySQL, a steady load, large payloads, the time of single reads within a burst, or latencies other than 0 and 5 ms.
+
+### SQLite
 
 SQLite uses a parallelism of 1 by default (`auto`; 8 for all other databases). By default its transactions take the write lock, also for reads, and Microsoft.Data.Sqlite sleeps 150 ms when the lock is taken. In the probe, 16 reads took 0.2 ms in sequence and 150-900 ms in parallel. A different value can be configured, but should be measured first. SQLite gains from batching because it runs fewer transactions and statements, not because of the limit.
 
@@ -77,6 +113,7 @@ SQLite uses a parallelism of 1 by default (`auto`; 8 for all other databases). B
 - **Large results.** Memory grows with batch size times parallelism, and small reads wait for the large one in their batch.
 - **Queries that scan more when grouped.** See the query shape below.
 - **Failures.** One failed query fails every caller in the batch, and each caller counts separately towards the circuit breaker. The queue therefore reads a failed batch once more; see [Failure isolation](#failure-isolation).
+- **Network latency.** Requests that miss the first reads of a burst wait for a second round; see [the comparison](#where-the-gain-comes-from).
 - **Long queues.** The breaker's call timeout covers the whole call, so time spent waiting in the queue counts.
 
 ### How many reads arrive together
@@ -156,7 +193,7 @@ For the journal this leaves one open choice. Older SQL Server should use `UNION 
 
 | Read | Called | Recommendation | Expected gain | Effort |
 |---|---|---|---|---|
-| Highest sequence number | Once per recovery | **Batch** | High in recovery bursts | Medium |
+| Highest sequence number | Once per recovery | **Batch, or only offload** | High in recovery bursts | Medium |
 | Tag and all-events polling, idle | Every refresh, per stream | **Skip the empty query** | Measured: all idle event queries gone | Very small |
 | Live events by persistence id | Every refresh, per stream | Batch a "has new events" check | High with many idle streams | Medium |
 | Tag polling, busy journal | Every refresh, per stream | Maybe batch the same check | Depends on share of quiet tags | Medium |
@@ -190,9 +227,9 @@ MySQL and older SQL Server need the fallback; see [above](#one-parameter-per-id-
 - **Isolation level.** Keep `read-isolation-level`, and start the transaction inside the batch as `ReadLatestSnapshotsAsync` does.
 - **Circuit breaker.** This is the main new risk; see [Failure isolation](#failure-isolation).
 
-**Expected gain.** Fewer round trips and at most `parallelism` connections for this step. SQLite should gain clearly, because each of these reads currently takes its write lock. The result is a single number and not a snapshot, so the number of round trips matters more than for snapshots, and the size of a batch matters less.
+**Expected gain.** Fewer statements and at most `parallelism` connections for this step. With network latency it can be slower than today on PostgreSQL, as for snapshots. SQLite should gain clearly, because each of these reads currently takes its write lock. The result is a single number and not a snapshot, so the number of round trips matters more than for snapshots, and the size of a batch matters less.
 
-**Measure.** Compare three variants: the current code, offloading only (not on SQLite), and full batching. Offloading alone may be enough if the number of connections is not a problem. A limit without batching did not pay off for snapshots and can be left out. Recover 1, 16, 50 and 256 actors with a current snapshot, so no replay runs, and add bursts of a random size. Raise `max-concurrent-recoveries` for the 256 case, or the default of 50 will hide it. Compare total time, peak connections and the time for one actor. Repeat with 10 and 100,000 events per id, and with added network latency. Check the query plans of the `KeyTable` form on all three databases, and compare `UNION ALL` with `GROUP BY` on MySQL.
+**Measure.** Compare three variants: the current code, offloading only (not on SQLite), and full batching. Offloading alone may be enough if the number of connections is not a problem, and with 5 ms of latency it was the faster one for 50 snapshot reads. A limit without batching was slower than offloading or separate reads for snapshots and can be left out. Recover 1, 16, 50 and 256 actors with a current snapshot, so no replay runs, and add bursts of a random size. Raise `max-concurrent-recoveries` for the 256 case, or the default of 50 will hide it. Compare total time, peak connections and the time for one actor. Repeat with 10 and 100,000 events per id, and with added network latency. Check the query plans of the `KeyTable` form on all three databases, and compare `UNION ALL` with `GROUP BY` on MySQL.
 
 ### 2. Idle tag and all-events streams
 
@@ -200,7 +237,7 @@ MySQL and older SQL Server need the fallback; see [above](#one-parameter-per-id-
 
 **Change.** Use `<=` in both places. The result is the same empty list, so the offset and the stop condition are computed as before.
 
-**Verdict: build (measured 2026-12-30).** A caught-up stream runs no event queries on any supported database, and later events are still delivered. The change and its tests are on the branch `perf/idle-stream-empty-query`, which needs nothing from PR 434.
+**Verdict: build (measured 2026-12-30).** A caught-up stream runs no event queries on any supported database, and later events are still delivered. The change and its tests are on the branch `perf/idle-stream-empty-query`, which is not published yet and needs nothing from PR 434.
 
 - **Correctness.** `IdleStreamSpecs` counts statements on SQLite (both drivers), PostgreSQL, SQL Server and MySQL, in Csv and TagTable mode. Two streams with a 50 ms refresh interval ran 25-33 empty queries per second before the change and none after it. The specs also cover an empty journal, full pages and events without the tag.
 - **Idle cost.** One run of the `idle-streams` benchmark, old and new code alternating against the same local servers, half tag and half all-events streams, 10 seconds per case. With 200 streams and a refresh interval of 100 ms:
@@ -264,7 +301,7 @@ Do not batch the events themselves. Each stream has its own offset and row limit
 
 **First option: limit without batching.** A `BatchedReadQueue` with a batch size of 1 is a plain concurrency limit. It bounds connections with no new SQL and no extra memory per query. Two equal requests would still be answered by one read, so the key has to identify the request, not only the persistence id. The limit would apply to each page of a replay, so a long replay goes back to the end of the queue between pages. That is fair to short replays but slows long ones under load.
 
-Do not expect this to be faster. For snapshots, a limit alone was slower than separate reads on PostgreSQL and gained nothing on SQLite. It is worth building only if replay uses too many connections.
+Do not expect the limit itself to make replay faster. For snapshots, a limit alone was slower than separate reads on PostgreSQL and gained nothing on SQLite. On SQL Server it was faster than separate reads, but slower than offloading without a limit. It is worth building only if replay uses too many connections.
 
 **Second option: batch short tails.** The journal already knows the upper bound of each replay, because it has just read the highest sequence number. `toSequenceNr - fromSequenceNr + 1` is therefore an upper bound on the rows. Requests could be grouped by that weight up to 1,000 rows in total, with longer replays running alone. This suits actors that recover from a recent snapshot. It bounds rows but not bytes, and needs:
 
@@ -319,7 +356,7 @@ Queries are the largest part: `max-concurrent-queries` alone equals the usual po
 
 ### The permit leak
 
-**Verdict: fix (reproduced 2026-12-30).** When a query timed out waiting for a permit, the `finally` block in `ExecuteQueryWithTransactionAsync` still returned one. The throttler then lowered its count and let another query in, so the limit rose exactly when the system was overloaded. The fix and its tests are on the branch `fix/query-throttler-permit-leak`, which is based on `dev`.
+**Verdict: fix (reproduced 2026-12-30).** When a query timed out waiting for a permit, the `finally` block in `ExecuteQueryWithTransactionAsync` still returned one. The throttler then lowered its count and let another query in, so the limit rose exactly when the system was overloaded. The fix and its tests are on the branch `fix/query-throttler-permit-leak`, which is based on `dev` and not published yet.
 
 Test with 40 callers that keep querying for 2 seconds, a limit of 4, a wait of at most 200 ms and queries of 50 ms. One run each:
 
@@ -353,6 +390,6 @@ Use SQLite, PostgreSQL and SQL Server, and MySQL if the candidate uses the fallb
 
 1. Change `<` to `<=` for idle streams, with a statement-count test. Done, see the verdict in candidate 2.
 2. Check the `KeyTable` query for `HighestSequenceNr` on PostgreSQL, SQL Server and SQLite, with 10 and 100,000 events per id. Choose the form for MySQL, or leave batching off there.
-3. Batch `HighestSequenceNr` and benchmark it against offloading alone, with and without added latency.
+3. Build `HighestSequenceNr` both ways, batched and only offloaded, and choose from a benchmark with and without added latency.
 4. Fix the permit leak (done, see [the permit leak](#the-permit-leak)), then add the check for live `EventsByPersistenceId`.
 5. Decide on replay, tag checks and shared persistence ids from measurements.
