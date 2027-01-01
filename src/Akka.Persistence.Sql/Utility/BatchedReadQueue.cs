@@ -91,12 +91,21 @@ namespace Akka.Persistence.Sql.Utility
             if (!_requests.Writer.TryWrite(request))
                 throw QueueClosed();
 
-            // A stream that stops drops the requests it has not started to read, and nothing completes them.
-            await Task.WhenAny(request.Completion.Task, _terminated).WaitAsync(cts.Token);
-            if (!request.Completion.Task.IsCompleted)
-                throw QueueClosed();
+            try
+            {
+                // A stream that stops drops the requests it has not started to read, and nothing completes them.
+                await Task.WhenAny(request.Completion.Task, _terminated).WaitAsync(cts.Token);
+                if (!request.Completion.Task.IsCompleted)
+                    throw QueueClosed();
 
-            return await request.Completion.Task;
+                return await request.Completion.Task;
+            }
+            finally
+            {
+                // Nothing completes a cancelled request that was still waiting. WhenAny would stay registered with
+                // the stream for each of them, until the stream ends.
+                request.Completion.TrySetCanceled(CancellationToken.None);
+            }
         }
 
         public void Dispose()
@@ -106,14 +115,15 @@ namespace Akka.Persistence.Sql.Utility
         {
             try
             {
-                var results = await ReadBatchWithRetry(batch);
-                foreach (var request in batch)
-                    request.Completion.TrySetResult(results.GetValueOrDefault(request.Key));
+                await ReadAndComplete(batch);
+            }
+            catch (Exception) when (batch.Count > 1 && HasWaitingCallers(batch))
+            {
+                await ReadKeysSeparately(batch);
             }
             catch (Exception e)
             {
-                foreach (var request in batch)
-                    request.Fail(e);
+                Fail(batch, e);
             }
             finally
             {
@@ -124,18 +134,57 @@ namespace Akka.Persistence.Sql.Utility
             return Done.Instance;
         }
 
-        private async Task<IReadOnlyDictionary<TKey, TResult>> ReadBatchWithRetry(List<Request> batch)
+        private async Task ReadAndComplete(List<Request> batch)
         {
-            try
+            var results = await ReadBatch(batch);
+            foreach (var request in batch)
+                request.Completion.TrySetResult(results.GetValueOrDefault(request.Key));
+        }
+
+        /// <summary>
+        ///     Every caller reports a failure to its circuit breaker, so a single error of a large batch would be enough
+        ///     to open it. The snapshot store allows only 5 failures. The keys of a failed batch are therefore read once
+        ///     more, each on its own, because the error could also be caused by one of them.
+        /// </summary>
+        private async Task ReadKeysSeparately(List<Request> batch)
+        {
+            var failuresInARow = 0;
+            Exception? failure = null;
+            foreach (var sameKey in batch.GroupBy(static request => request.Key).Select(static group => group.ToList()))
             {
-                return await ReadBatch(batch);
+                // Two different keys in a row: the database is the problem. Do not wait for it with every other key.
+                if (failuresInARow == 2)
+                {
+                    Fail(sameKey, failure!);
+                    continue;
+                }
+
+                // Cancelled, so nobody needs the result.
+                if (!HasWaitingCallers(sameKey))
+                    continue;
+
+                try
+                {
+                    await ReadAndComplete(sameKey);
+                    failuresInARow = 0;
+                }
+                catch (Exception e)
+                {
+                    Fail(sameKey, e);
+                    // A cancelled read says nothing about the database.
+                    if (HasWaitingCallers(sameKey))
+                    {
+                        failure = e;
+                        failuresInARow++;
+                    }
+                }
             }
-            catch (Exception) when (batch.Count > 1 && HasWaitingCallers(batch))
-            {
-                // Every caller reports the failure to its circuit breaker, so a single transient error
-                // of a large batch would be enough to open it. The snapshot store allows only 5 failures.
-                return await ReadBatch(batch);
-            }
+        }
+
+        private static void Fail(List<Request> batch, Exception cause)
+        {
+            foreach (var request in batch)
+                request.Fail(cause);
         }
 
         private bool HasWaitingCallers(List<Request> batch)

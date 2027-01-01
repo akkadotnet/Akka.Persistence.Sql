@@ -61,7 +61,7 @@ namespace Akka.Persistence.Sql.Snapshot
                 _latestSnapshotQueue = new BatchedReadQueue<string, Func<SelectedSnapshot>>(
                     parallelism: parallelism,
                     maxBatchSize: batching.BatchSize,
-                    read: ReadLatestSnapshotsAsync,
+                    read: ReadLatestSnapshotsAndLogFailureAsync,
                     // Drivers can do a lot of work before their first await. SqlClient, for example, waits for the
                     // server when it begins a transaction. The SQLite drivers never run asynchronously, but that
                     // does not matter for one read at a time.
@@ -262,6 +262,22 @@ namespace Akka.Persistence.Sql.Snapshot
                 return row != null
                     ? () => _longSerializer.Deserialize(row).Get()
                     : null;
+            }
+        }
+
+        private async Task<IReadOnlyDictionary<string, Func<SelectedSnapshot>>> ReadLatestSnapshotsAndLogFailureAsync(
+            IReadOnlyList<string> persistenceIds,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                return await ReadLatestSnapshotsAsync(persistenceIds, cancellationToken);
+            }
+            catch (Exception e) when (persistenceIds.Count > 1 && !cancellationToken.IsCancellationRequested)
+            {
+                // The ids are then read separately. If that works, nobody else sees this error.
+                _logger.Warning(e, "Failed to read the latest snapshots of {0} persistence ids in one batch.", persistenceIds.Count);
+                throw;
             }
         }
 

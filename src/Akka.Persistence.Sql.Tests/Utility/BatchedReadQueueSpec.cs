@@ -8,6 +8,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Akka.Persistence.Sql.Utility;
@@ -148,32 +149,73 @@ namespace Akka.Persistence.Sql.Tests.Utility
             Assert.Equal("result-b", await result.WaitAsync(Deadline));
         }
 
-        [Fact(DisplayName = "A failed batch is read once more before its requests fail")]
+        [Fact(DisplayName = "The keys of a failed batch are read separately before its requests fail")]
         public async Task FailedBatch()
         {
             using var queue = CreateQueue(parallelism: 1, batchSize: 10);
-            foreach (var recovers in new[] { true, false })
+            var (_, blocker) = await Block(queue);
+            string[] keys = ["a", "b", "a"];
+            var requests = keys.Select(key => queue.ReadAsync(key, CancellationToken.None)).ToArray();
+            // Let all requests reach the batch before the only read slot is released.
+            await Task.Delay(200);
+            blocker.Complete();
+
+            (await NextRead()).Fail(new ApplicationException("batch"));
+            foreach (var key in new[] { "a", "b" })
             {
-                var (_, blocker) = await Block(queue);
-                var requests = new[] { queue.ReadAsync("a", CancellationToken.None), queue.ReadAsync("b", CancellationToken.None) };
-                // Let both requests reach the batch before the only read slot is released.
-                await Task.Delay(200);
-                blocker.Complete();
-
-                (await NextRead()).Fail(new ApplicationException("first"));
                 var retry = await NextRead();
-                Assert.Equal(["a", "b"], retry.Keys);
-                if (recovers)
-                {
-                    retry.Complete();
-                    Assert.Equal(["result-a", "result-b"], await Task.WhenAll(requests).WaitAsync(Deadline));
-                    continue;
-                }
-
-                retry.Fail(new ApplicationException("second"));
-                foreach (var request in requests)
-                    Assert.Equal("second", (await Assert.ThrowsAsync<ApplicationException>(() => request.WaitAsync(Deadline))).Message);
+                Assert.Equal([key], retry.Keys);
+                retry.Complete();
             }
+
+            Assert.Equal(new[] { "result-a", "result-b", "result-a" }, await Task.WhenAll(requests).WaitAsync(Deadline));
+        }
+
+        [Fact(DisplayName = "An unavailable database is not asked for every key of a failed batch")]
+        public async Task FailedBatchWithoutDatabase()
+        {
+            using var queue = CreateQueue(parallelism: 1, batchSize: 10);
+            var (_, blocker) = await Block(queue);
+            var requests = Enumerable.Range(0, 10).Select(i => queue.ReadAsync($"key-{i}", CancellationToken.None)).ToArray();
+            await Task.Delay(200);
+            blocker.Complete();
+
+            foreach (var error in new[] { "batch", "first", "second" })
+                (await NextRead()).Fail(new ApplicationException(error));
+
+            var errors = new List<string>();
+            foreach (var request in requests)
+                errors.Add((await Assert.ThrowsAsync<ApplicationException>(() => request.WaitAsync(Deadline))).Message);
+            Assert.Equal(Enumerable.Repeat("second", 9).Prepend("first"), errors);
+
+            // The queue works again as soon as the database does.
+            var next = queue.ReadAsync("next", CancellationToken.None);
+            (await NextRead()).Complete();
+            Assert.Equal("result-next", await next.WaitAsync(Deadline));
+        }
+
+        [Fact(DisplayName = "Cancelled requests of a failed batch do not fail the others")]
+        public async Task FailedBatchWithCancelledRequests()
+        {
+            using var queue = CreateQueue(parallelism: 1, batchSize: 10);
+            var (_, blocker) = await Block(queue);
+            using var cts1 = new CancellationTokenSource();
+            using var cts2 = new CancellationTokenSource();
+            _ = queue.ReadAsync("a", cts1.Token);
+            _ = queue.ReadAsync("b", cts2.Token);
+            var last = queue.ReadAsync("c", CancellationToken.None);
+            await Task.Delay(200);
+            blocker.Complete();
+            (await NextRead()).Fail(new ApplicationException("batch"));
+
+            foreach (var (key, cts) in new[] { ("a", cts1), ("b", cts2) })
+            {
+                Assert.Equal([key], (await NextRead()).Keys);
+                cts.Cancel();
+            }
+
+            (await NextRead()).Complete();
+            Assert.Equal("result-c", await last.WaitAsync(Deadline));
         }
 
         [Fact(DisplayName = "Cancelling a request releases its caller, but only cancels the read when nobody waits for it")]
@@ -202,6 +244,67 @@ namespace Akka.Persistence.Sql.Tests.Utility
             var next = queue.ReadAsync("c", CancellationToken.None);
             (await NextRead()).Complete();
             Assert.Equal("result-c", await next.WaitAsync(Deadline));
+        }
+
+        [Fact(DisplayName = "A key that can not be read does not fail the other requests of its batch")]
+        public async Task FailingKey()
+        {
+            using var queue = CreateQueue(parallelism: 1, batchSize: 10);
+            var (_, blocker) = await Block(queue);
+            string[] keys = ["a", "bad", "b", "c"];
+            var requests = keys.Select(key => queue.ReadAsync(key, CancellationToken.None)).ToArray();
+            await Task.Delay(200);
+            blocker.Complete();
+
+            var done = Task.WhenAll(requests).WaitAsync(Deadline);
+            while (!done.IsCompleted)
+            {
+                if (!await _readStarted.WaitAsync(20) || !_reads.TryDequeue(out var read))
+                    continue;
+
+                if (read.Keys.Contains("bad"))
+                    read.Fail(new ApplicationException("bad"));
+                else
+                    read.Complete();
+            }
+
+            await Assert.ThrowsAsync<ApplicationException>(() => requests[1]);
+            Assert.Equal("result-a", await requests[0]);
+            Assert.Equal("result-b", await requests[2]);
+            Assert.Equal("result-c", await requests[3]);
+        }
+
+        [Fact(DisplayName = "Requests that are cancelled while they wait leave nothing behind")]
+        public async Task CancelledRequestsAreReleased()
+        {
+            const int count = 10_000;
+            using var queue = CreateQueue(parallelism: 1, batchSize: 10);
+            var (_, blocker) = await Block(queue);
+            using (var cts = new CancellationTokenSource())
+            {
+                var requests = Enumerable.Range(0, count).Select(i => queue.ReadAsync($"key-{i}", cts.Token)).ToArray();
+                cts.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Task.WhenAll(requests).WaitAsync(Deadline));
+            }
+
+            blocker.Complete();
+            var next = queue.ReadAsync("next", CancellationToken.None);
+            (await NextRead()).Complete();
+            await next.WaitAsync(Deadline);
+
+            // Every waiting request is a continuation of the task that ends with the stream, as long as the store runs.
+            var terminated = (Task)typeof(BatchedReadQueue<string, string>)
+                .GetField("_terminated", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(queue)!;
+            var continuations = typeof(Task).GetField("m_continuationObject", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            await AwaitAssertAsync(
+                () =>
+                {
+                    var left = continuations.GetValue(terminated) is List<object?> list
+                        ? list.ToArray().Count(static item => item is not null)
+                        : 1;
+                    Assert.InRange(left, 0, 10);
+                },
+                Deadline);
         }
 
         [Fact(DisplayName = "Shutdown cancels running and queued requests")]

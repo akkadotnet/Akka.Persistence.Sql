@@ -4,6 +4,8 @@
 //  </copyright>
 // -----------------------------------------------------------------------
 
+using System;
+using System.Threading.Tasks;
 using Akka.Persistence.Sql.Tests.Common.Containers;
 using Akka.Persistence.Sql.Tests.Common.Internal.Xunit;
 using Xunit;
@@ -31,5 +33,27 @@ namespace Akka.Persistence.Sql.Tests.PostgreSql
                 snapshot BYTEA, manifest VARCHAR(500), serializer_id INTEGER, PRIMARY KEY ("the id", "the number"))
             """,
         ];
+
+        [Theory(DisplayName = "An id that PostgreSQL or Npgsql refuses should only fail its own reader")]
+        [InlineData('\0')]
+        [InlineData('\ud800')]
+        public async Task RefusedId(char refused)
+        {
+            using var batched = await CreateDao();
+            string[] saved = ["a", "b", "c", "d", "e"];
+            foreach (var id in saved)
+                await Save(batched, id, 1);
+
+            for (var round = 0; round < 20; round++)
+            {
+                var first = ReadAll(batched, ["a", "b", "c"]);
+                var failing = Read(batched, "a" + refused);
+                var last = ReadAll(batched, ["d", "e"]);
+
+                Assert.Equal(["a@1", "b@1", "c@1"], await first);
+                Assert.Equal(["d@1", "e@1"], await last);
+                await Assert.ThrowsAnyAsync<Exception>(() => failing);
+            }
+        }
     }
 }
