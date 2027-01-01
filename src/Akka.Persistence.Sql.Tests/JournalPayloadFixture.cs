@@ -33,7 +33,7 @@ internal sealed class JournalPayloadFixture : IAsyncDisposable
     private readonly CancellationTokenSource _shutdown = new();
     private readonly ActorMaterializer _materializer;
 
-    private JournalPayloadFixture(ActorSystem system, string providerName, string connectionString, string settings, IInterceptor[] interceptors)
+    private JournalPayloadFixture(ActorSystem system, string providerName, string connectionString, string settings, Func<DataOptions, DataOptions> configure, IInterceptor[] interceptors)
     {
         // Short, because MySQL limits the index names made from it to 64 characters
         var journalTable = $"pl_{Guid.NewGuid().ToString("N")[..12]}";
@@ -52,7 +52,7 @@ internal sealed class JournalPayloadFixture : IAsyncDisposable
         foreach (var interceptor in interceptors)
             options = options.UseInterceptor(interceptor);
 
-        Factory = new AkkaPersistenceDataConnectionFactory(config.WithDataOptions(options));
+        Factory = new AkkaPersistenceDataConnectionFactory(config.WithDataOptions(configure(options)));
         _materializer = ActorMaterializer.Create((ExtendedActorSystem)system, ActorMaterializerSettings.Create(system));
         Dao = new ByteArrayJournalDao(
             system.Scheduler.Advanced, _materializer, Factory, config, system.Serialization,
@@ -63,10 +63,15 @@ internal sealed class JournalPayloadFixture : IAsyncDisposable
     public ByteArrayJournalDao Dao { get; }
     public InsertRecorder Commands { get; }
 
-    public static async Task<JournalPayloadFixture> Create(
+    public static Task<JournalPayloadFixture> Create(
         ActorSystem system, string providerName, string connectionString, string settings = "", params IInterceptor[] interceptors)
+        => Create(system, providerName, connectionString, settings, static options => options, interceptors);
+
+    public static async Task<JournalPayloadFixture> Create(
+        ActorSystem system, string providerName, string connectionString, string settings,
+        Func<DataOptions, DataOptions> configure, params IInterceptor[] interceptors)
     {
-        var fixture = new JournalPayloadFixture(system, providerName, connectionString, settings, interceptors);
+        var fixture = new JournalPayloadFixture(system, providerName, connectionString, settings, configure, interceptors);
         await fixture.Dao.InitializeTables(CancellationToken.None);
         fixture.Commands.Clear();
         return fixture;

@@ -65,6 +65,15 @@ Multi-row journal inserts switch to parameters when the average payload of the r
   - 4,000 bytes was a safe value on PostgreSQL, SQL Server, MySQL and SQLite. On PostgreSQL parameters were already faster from about 500 bytes.
   - With Akka.Hosting, use `ParameterizePayloadsFromBytes` on `SqlJournalOptions`.
 
+## `use-pooled-payloads`
+
+When `true` (the default), payloads of at least `parameterize-payloads-from-bytes` bytes are serialized into pooled memory and written from there, so a large event no longer allocates a `byte[]`. The stored data is the same. It applies when:
+
+  - the payload's serializer is a native `SerializerV2`. Serializers written against the older API, and `byte[]` events, don't change.
+  - the driver accepts pooled memory: Npgsql 8 or later, MySqlConnector 2 or later, or Microsoft.Data.Sqlite 11 or later. SQL Server, MySql.Data and System.Data.SQLite still get a `byte[]`.
+
+Memory is returned to the pool only after the write has been committed. Payloads of failed writes are left to the garbage collector. The pool keeps returned memory for later writes, so after a burst of large events the process can hold on to some of it: about 100 MB after 3,200 parallel events of 100 KB in our test. If that matters more than allocations, set this to `false`. Tagged batches written with `tagtable-asqueryable-insert-mode`, and snapshots, still use a `byte[]`.
+
 ## `tagtable-asqueryable-insert-mode`
 
 Controls how journal rows are inserted for batches containing tagged events when `tag-write-mode` is `TagTable`. Only applies to SQL Server, PostgreSQL and SQLite; other providers use the standard path.
@@ -155,6 +164,9 @@ akka.persistence {
       # Multi-row journal inserts switch to parameters when the average payload of the rows
       # is at least this many bytes. Set to 0 to turn this off.
       parameterize-payloads-from-bytes = 4000
+
+      # Write payloads that large from pooled memory, when the serializer and the driver support it.
+      use-pooled-payloads = true
 
       # Denotes the number of messages retrieved
       # Per round-trip to DB on recovery.

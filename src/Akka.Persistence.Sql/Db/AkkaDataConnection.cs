@@ -166,12 +166,16 @@ namespace Akka.Persistence.Sql.Db
         public async Task<int> InsertAsync(
             JournalRow journalRow,
             CancellationToken cancellationToken = default)
-            => await _connection.InsertAsync(journalRow, token: cancellationToken);
+            => journalRow.PooledMessage is null
+                ? await _connection.InsertAsync(journalRow, token: cancellationToken)
+                : await _connection.InsertAsync(new PooledJournalRow(journalRow), token: cancellationToken);
 
         public async Task<long> InsertWithInt64IdentityAsync(
             JournalRow journalRow,
             CancellationToken cancellationToken = default)
-            => await _connection.InsertWithInt64IdentityAsync(journalRow, token: cancellationToken);
+            => journalRow.PooledMessage is null
+                ? await _connection.InsertWithInt64IdentityAsync(journalRow, token: cancellationToken)
+                : await _connection.InsertWithInt64IdentityAsync(new PooledJournalRow(journalRow), token: cancellationToken);
 
         public async Task<int> InsertOrReplaceAsync(
             DateTimeSnapshotRow dateTimeSnapshotRow,

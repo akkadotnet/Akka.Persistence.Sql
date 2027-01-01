@@ -5,6 +5,7 @@
 // -----------------------------------------------------------------------
 
 using System;
+using System.Buffers;
 using System.Collections.Immutable;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -42,6 +43,15 @@ namespace Akka.Persistence.Sql.Journal.Dao
             _tagWriteMode = journalConfig.PluginConfig.TagMode;
             _writerUuid = writerUuid;
         }
+
+        /// <summary>
+        ///     Payloads of at least this many bytes are left in pooled memory, in <see cref="JournalRow.PooledMessage" />,
+        ///     when their serializer can write there. <c>0</c> never does, which is the default because whoever writes
+        ///     the row has to return the memory.
+        /// </summary>
+        internal int PoolPayloadsFromBytes { get; init; }
+
+        internal ArrayPool<byte> PayloadPool { get; set; } = ArrayPool<byte>.Shared;
 
         /// <summary>
         ///     Concatenates a set of tags using a provided separator.
@@ -137,7 +147,12 @@ namespace Akka.Persistence.Sql.Journal.Dao
                                 _ => string.Empty,
                             };
 
-                            row.Message = serializer.ToBinary(representation.Payload);
+                            // ByteArraySerializer returns the event's own array, and a V1 serializer makes one anyway
+                            if (PoolPayloadsFromBytes > 0 && serializer is SerializerV2 and not SerializerV1Adapter and not ByteArraySerializer)
+                                SerializeToPool((SerializerV2)serializer, representation.Payload, row);
+                            else
+                                row.Message = serializer.ToBinary(representation.Payload);
+
                             row.PersistenceId = representation.PersistenceId;
                             row.Identifier = serializer.Identifier;
                             row.SequenceNumber = representation.SequenceNr;
@@ -150,6 +165,18 @@ namespace Akka.Persistence.Sql.Journal.Dao
             {
                 return new Try<JournalRow>(e);
             }
+        }
+
+        private void SerializeToPool(SerializerV2 serializer, object payload, JournalRow row)
+        {
+            // Returns the memory, unless it is detached
+            using var writer = new PooledPayloadWriter(Math.Max(serializer.SizeHint(payload), 256), pool: PayloadPool);
+            serializer.Serialize(payload, writer);
+
+            if (writer.WrittenCount >= PoolPayloadsFromBytes)
+                row.PooledMessage = writer.Detach();
+            else
+                row.Message = writer.WrittenSpan.ToArray();
         }
 
         protected override Try<(IPersistentRepresentation, string[], long)> Deserialize(JournalRow t)

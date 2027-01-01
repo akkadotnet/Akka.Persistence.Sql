@@ -5,6 +5,7 @@
 // -----------------------------------------------------------------------
 
 using System;
+using System.Buffers;
 
 namespace Akka.Persistence.Sql.Journal.Types
 {
@@ -34,5 +35,33 @@ namespace Akka.Persistence.Sql.Journal.Types
         public string? WriterUuid { get; set; }
 
         public string? EventManifest { get; set; }
+
+        /// <summary>
+        ///     The payload in pooled memory. When set, <see cref="Message" /> is empty. Only set on rows
+        ///     that are about to be written, see <see cref="PooledJournalRow" />.
+        /// </summary>
+        internal IMemoryOwner<byte>? PooledMessage { get; set; }
+
+        internal int PayloadLength => PooledMessage?.Memory.Length ?? Message?.Length ?? 0;
+
+        /// <summary>This row, or a copy with the payload in its own array if it is in pooled memory.</summary>
+        internal JournalRow WithArrayMessage()
+            => PooledMessage is not { } pooled
+                ? this
+                : new JournalRow
+                {
+                    Ordering = Ordering,
+                    Timestamp = Timestamp,
+                    Deleted = Deleted,
+                    PersistenceId = PersistenceId,
+                    SequenceNumber = SequenceNumber,
+                    Message = pooled.Memory.ToArray(),
+                    Tags = Tags,
+                    Manifest = Manifest,
+                    Identifier = Identifier,
+                    TagArray = TagArray,
+                    WriterUuid = WriterUuid,
+                    EventManifest = EventManifest,
+                };
     }
 }

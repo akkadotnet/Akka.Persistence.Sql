@@ -304,6 +304,7 @@ namespace Akka.Persistence.Sql.Tests.Settings
             Assert.Equal(1000, daoConfig.DbRoundTripBatchSize);
             Assert.False(daoConfig.PreferParametersOnMultiRowInsert);
             Assert.Equal(4000, daoConfig.ParameterizePayloadsFromBytes);
+            Assert.True(daoConfig.UsePooledPayloads);
             Assert.Equal(1000, daoConfig.ReplayBatchSize);
             Assert.Equal(3, daoConfig.Parallelism);
             Assert.Equal(100, daoConfig.MaxRowByRowSize);

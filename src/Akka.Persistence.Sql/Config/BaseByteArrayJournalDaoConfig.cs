@@ -18,6 +18,7 @@ namespace Akka.Persistence.Sql.Config
             DbRoundTripTagBatchSize = config.GetInt("db-round-trip-max-tag-batch-size", 1000);
             PreferParametersOnMultiRowInsert = config.GetBoolean("prefer-parameters-on-multirow-insert");
             ParameterizePayloadsFromBytes = config.GetInt("parameterize-payloads-from-bytes", 4000);
+            UsePooledPayloads = config.GetBoolean("use-pooled-payloads", true);
             ReplayBatchSize = config.GetInt("replay-batch-size", 1000);
             Parallelism = config.GetInt("parallelism", 2);
             MaxRowByRowSize = config.GetInt("max-row-by-row-size", 100);
@@ -50,6 +51,12 @@ namespace Akka.Persistence.Sql.Config
         ///     <c>0</c> or less turns this off. <see cref="PreferParametersOnMultiRowInsert" /> always uses parameters.
         /// </summary>
         public int ParameterizePayloadsFromBytes { get; }
+
+        /// <summary>
+        ///     Writes payloads of at least <see cref="ParameterizePayloadsFromBytes" /> bytes from pooled memory,
+        ///     when their serializer is a native <c>SerializerV2</c> and the database driver supports it.
+        /// </summary>
+        public bool UsePooledPayloads { get; }
 
         public int DbRoundTripBatchSize { get; }
 
