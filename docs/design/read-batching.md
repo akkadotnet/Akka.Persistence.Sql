@@ -4,47 +4,79 @@ PR 434 batches one read: the latest snapshot. This document looks at every other
 
 ## Recommendation
 
-1. **Batch `HighestSequenceNr` next.** Every recovery runs it, right after the snapshot read that PR 434 bounds. Its key and result are both tiny, so batching costs little memory. The query shape has to be chosen per database; see [below](#query-shape-for-new-batches).
+1. **Batch `HighestSequenceNr` next.** Every recovery runs it, right after the snapshot read that PR 434 bounds. Its key and result are both tiny, so batching costs little memory. PostgreSQL, SQL Server and SQLite can reuse `KeyTable` from PR 434, which sends all ids in one parameter; see [the query shape](#query-shape-for-new-batches).
 2. **Separately, stop idle tag and all-events streams from querying.** A `<` that can be `<=` in `SqlReadJournal` makes every caught-up stream run a query that cannot return rows. This is not batching, but it is the smallest change here and removes the most queries on an idle system. **Measured: build it**, see [the results](#2-idle-tag-and-all-events-streams).
 
-After those, consider live `EventsByPersistenceId` polling, which can reuse the query from step 1. Do not batch event replay without measurements; if it needs a bound, limit its concurrency first.
+After those, consider live `EventsByPersistenceId` polling, which can reuse the query from step 1. Do not batch event replay without measurements. A concurrency limit is the simplest way to bound its connections, but it is not expected to make replay faster.
 
 ### How to read the claims
 
-- **Verified** means read in the code of this branch, or in the decompiled Akka.Persistence 1.6.0-rc.2 that it references. Line numbers are approximate where PR 434 changes the file. Paths are relative to `src/Akka.Persistence.Sql`.
+- **Verified** means read in the code of this branch, or in the decompiled Akka.Persistence 1.6.0-rc.2 that it references. Statements about the read queue, `KeyTable`, `KeyFilter` and the snapshot DAO refer to PR 434 at commit `652ca73`. Paths are relative to `src/Akka.Persistence.Sql`.
 - **Probe** means measured once in a design probe on a busy development machine. These are not benchmark results.
-- **Expected** means reasoning that nobody has measured. The SQL and LINQ sketches for the journal are in this group. The same shape was run against a snapshot table, as described below.
+- **Benchmark** means measured with the `snapshot-load` benchmark of PR 434. The numbers are in `docs/articles/benchmarks.md` of that PR.
+- **Expected** means reasoning that nobody has measured. The LINQ sketch for the journal is in this group. PR 434 runs the same shape against the snapshot table.
 
 ## The pattern
 
-`BatchedReadQueue` puts requests in a channel, groups them with `Batch`, and runs each group through `SelectAsyncUnordered` (`Utility/BatchedReadQueue.cs:50-66`). Three properties matter for reuse:
+`BatchedReadQueue` puts requests in a channel. `FairShareBatchReader` turns the waiting requests into batches, and `SelectAsyncUnordered` runs at most `parallelism` of them at a time (`Utility/BatchedReadQueue.cs:61-72`). A batch is formed when a read can start, not when a request arrives (`Utility/FairShareBatchReader.cs:86-142`):
 
-- **There is no batching delay.** A request runs at once while a read slot is free. Batches form only while all slots are busy, so a single reader pays for the queue but does not wait for other requests.
+1. All waiting requests are grouped by key. Requests for the same key count once and are answered together.
+2. The waiting keys are divided by the number of free reads. The result is rounded up to 1, 2, 4, 8, 16 or `batch-size` keys, and is never more than `batch-size`.
+3. The oldest keys go first. Requests that were cancelled in the meantime are dropped.
+
+Example with the defaults, a parallelism of 8 and a batch size of 25: if 50 requests for different keys are waiting when the first read starts, they become 8 queries with 8, 8, 8, 8, 8, 4, 4 and 2 keys. In practice the first reads start before the whole burst has arrived, so the sizes vary and there can be a few more queries. When only one read is free, it takes up to 25 keys.
+
+These properties matter for reuse:
+
+- **There is no batching delay.** A request runs at once while a read is free. A single reader pays for the queue but does not wait for other requests.
 - **Connections are bounded.** At most `parallelism` reads run at a time.
 - **A read always starts after its requests were queued.** A request never joins a query that is already running. `HighestSequenceNr` depends on this.
+- **Reads start on the thread pool, except on SQLite with a parallelism of 1.** Drivers can block before their first `await`. SqlClient, for example, waits for the server when it begins a transaction. With `offloadReads` off, such a read would hold up all others.
+- **The result has to be a reference type.** A key without a result returns `null`, so a number needs a small wrapper.
 
 ### When it pays off
 
-It helps when many callers ask for different keys at the same time, each result is small, and one multi-key query is cheaper than many round trips. Probe, 25 ids, 1 KB payload, one snapshot per id, median:
+It helps when many callers ask for different keys at the same time, each result is small, and one multi-key query is cheaper than many round trips.
 
-| Database | 25 single reads in sequence | One batched read |
-|---|---|---|
-| PostgreSQL | about 16 ms | about 1.1 ms |
-| SQL Server | about 20 ms | about 4-5 ms |
+Benchmark, default settings, 3 snapshots of 2,000 bytes per id, databases on the same machine. Time until all readers of a burst have their snapshot, with batching divided by separate reads (lower is better):
 
-This compares against sequential reads. It does not show the gain over 25 parallel reads on 25 connections.
+| Database | 1 reader | 16 readers | 50 readers | 256 readers | Connections at 50, separate / batched |
+|---|---:|---:|---:|---:|---:|
+| SQLite | 1.11 | 0.38 | 0.25 | 0.17 | not measured |
+| PostgreSQL | 0.98 | 0.77 | 0.44 | 0.19 | 50 / 8 |
+| SQL Server | 0.99 | 0.31 | 0.14 | 0.05 | 11 / 8 |
+| MySQL | 1.02 | 1.02 | 0.85 | 0.43 | 50 / 8 |
 
-The benchmark in PR 434 does. With the default settings, 50 concurrent readers finished 1.9 times as fast on PostgreSQL and 6.2 times as fast on SQL Server as with separate reads.
+A single reader gains nothing. On SQLite it takes about 0.015 ms longer. MySQL gains least. It is also the one database here that still gets one parameter per id, but the benchmark does not show whether that is the reason.
 
-**Part of that gain probably does not come from combining queries.** With 16 readers and a parallelism of 16, most reads should run alone, on as many connections as separate reads may use. They were still 23% faster on PostgreSQL and 67% faster on SQL Server. The likely reason, not verified, is that `Task.Run` in the queue moves the synchronous part of each read off the store actor, which otherwise starts the reads one after another. Every candidate below should therefore be compared with offloading alone, which needs no new SQL.
+**Part of the gain does not come from combining queries.** The snapshot store actor starts separate reads one after another and runs the synchronous part of each. The queue moves that work to the thread pool. A separate experiment measured this alone, with `Task.Run` around every read, no limit and no combining. It also measured the limit alone, with 8 reads at a time and one id each (1 at a time on SQLite). One run on the same machine, not part of PR 434, mean ms:
 
-SQLite gains from the bound itself. Its drivers take the write lock for every transaction and sleep 150 ms on conflict. In the probe, 16 reads took 0.2 ms in sequence and 150-900 ms in parallel, so SQLite must always use a parallelism of 1.
+| Database | Readers | Separate | Offloaded only | Limited only |
+|---|---:|---:|---:|---:|
+| PostgreSQL | 50 | 6.58 | 3.59 | 9.42 |
+| PostgreSQL | 256 | 29.8 | 12.7 | 44.0 |
+| PostgreSQL, 5 ms added round trip | 50 | 15.6 | 14.0 | 81.0 |
+| SQL Server | 50 | 32.8 | 8.86 | 15.0 |
+| SQL Server | 256 | 163 | 43.5 | 72.3 |
+| SQL Server, 5 ms added round trip | 50 | 300 | 24.0 | 124 |
+| SQLite | 50 | 4.65 | not run | 4.92 |
+
+What follows for other reads:
+
+- **Combining adds to offloading.** At 50 readers, offloading alone took 0.55 of the time of separate reads on PostgreSQL and 0.27 on SQL Server. Batching took 0.44 and 0.14. These ratios come from different runs, so the comparison is rough. Offloading alone also used 50 connections, where batching used 8.
+- **Compare every candidate with offloading alone.** It needs no new SQL.
+- **A limit without combining does not pay for itself.** On PostgreSQL it was slower than separate reads, and on SQL Server slower than offloading alone. On SQLite it gained nothing.
+- **Never offload on SQLite without a limit.** 16 readers took 2.3 seconds in place of 1.5 ms.
+
+**Batching with network latency is an open question.** With 5 ms added, an earlier version of the queue took 24 ms for 50 readers on PostgreSQL, where separate reads took 16 ms. Requests that did not fit in the first reads had to wait for another round trip. The current queue spreads a burst more evenly, but has not been measured with added latency.
+
+SQLite uses a parallelism of 1 by default (`auto`; 8 for all other databases). By default its transactions take the write lock, also for reads, and Microsoft.Data.Sqlite sleeps 150 ms when the lock is taken. In the probe, 16 reads took 0.2 ms in sequence and 150-900 ms in parallel. A different value can be configured, but should be measured first. SQLite gains from batching because it runs fewer transactions and statements, not because of the limit.
 
 ### When it hurts
 
 - **Large results.** Memory grows with batch size times parallelism, and small reads wait for the large one in their batch.
 - **Queries that scan more when grouped.** See the query shape below.
-- **Failures.** One failed query fails every caller in the batch, and each caller counts separately towards the circuit breaker. The queue therefore reads a failed batch once more.
+- **Failures.** One failed query fails every caller in the batch, and each caller counts separately towards the circuit breaker. The queue therefore reads a failed batch once more; see [Failure isolation](#failure-isolation).
 - **Long queues.** The breaker's call timeout covers the whole call, so time spent waiting in the queue counts.
 
 ### How many reads arrive together
@@ -57,44 +89,55 @@ Batching recovery reads therefore matters most in these cases:
 - several ActorSystems or nodes share one database server
 - recovery, queries and writes compete for the same pool, which they do when they use the same connection string
 
-With 50 simultaneous requests, a parallelism of 8 and a batch size of 25, the first 8 run alone and the other 42 fit in two batches: 10 queries in place of 50.
-
 ## Query shape for new batches
 
-The obvious query is `SELECT persistence_id, MAX(sequence_number) ... GROUP BY persistence_id`. For the journal it is risky. A single `MAX` for one id can read one entry at the end of the unique `(persistence_id, sequence_number)` index. Grouped over several ids, many planners read every index entry of each id (expected). An entity with 100,000 events would then slow down everyone in its batch.
+PR 434 reads a batch of snapshots in one of these ways (`Snapshot/ByteArraySnapshotDao.cs:268-433`). A batch with one id always runs the original single-id query.
 
-The alternative is one ordered lookup per key:
+| Database | Ids | Latest row per id |
+|---|---|---|
+| PostgreSQL | One array parameter, `UNNEST` | `LATERAL` join, one row |
+| SQL Server, compatibility level 130 or higher | One JSON parameter, `OPENJSON` | `CROSS APPLY`, `TOP (1)` |
+| SQLite | One JSON parameter, `json_each` | Join on a `MAX` subquery for each id |
+| Older SQL Server | One parameter per id | One `TOP (1)` query per id, `UNION ALL` |
+| MySQL and all others | One parameter per id | `MAX` with `GROUP BY`, then a join |
 
-```sql
-SELECT * FROM (SELECT 0 AS i, sequence_number FROM journal
-               WHERE persistence_id = @p0 AND sequence_number > @s0
-               ORDER BY sequence_number DESC LIMIT 1) t0
-UNION ALL
-SELECT * FROM (SELECT 1 AS i, sequence_number FROM journal
-               WHERE persistence_id = @p1 AND sequence_number > @s1
-               ORDER BY sequence_number DESC LIMIT 1) t1
-```
+### One parameter for all ids: `KeyTable`
 
-SQL Server uses `TOP (1)`. In LINQ:
+The first three rows use `KeyTable` (`Utility/KeyTable.cs`). It turns a list of strings into a table with the columns `Position` and `Value`. It knows nothing about snapshots, so the journal can use it as it is. For the highest sequence number:
 
 ```csharp
-keys.Select((key, i) => journal
-        .Where(r => r.PersistenceId == key.PersistenceId && r.SequenceNumber > key.FromSequenceNr)
-        .OrderByDescending(r => r.SequenceNumber)
-        .Take(1)
-        .Select(r => new { Index = i, r.SequenceNumber }))
-    .Aggregate((a, b) => a.Concat(b));
+from id in KeyTable.Create(connection, kind, persistenceIds)
+from sequenceNr in connection.GetTable<JournalRow>()
+    .Where(r => r.PersistenceId == id.Value)
+    .OrderByDescending(r => r.SequenceNumber)
+    .Take(1)
+    .Select(r => r.SequenceNumber)
+select new { id.Position, SequenceNumber = sequenceNr }
 ```
 
-This has further advantages:
+SQLite has no `LATERAL`. It needs the highest number from a `MAX` subquery for each id, as in `AddLatestRowsByPosition`. The journal needs no other column, so the join back to the table can be left out.
 
-- **Collation stops mattering.** Rows come back with the position of the request, not an id that must be matched to a .NET string. With MAX + join, one row can answer several ids that the collation treats as equal, so `ByteArraySnapshotDao` has to ask the database again about ids without a row. Comparing the ids in .NET is not reliable, because it can not reproduce every collation.
-- **It needs no window functions**, which MySQL 5.7 lacks.
-- **Each key can have its own bounds.**
+What this gives a new batch:
 
-The costs are longer SQL and more work for LinqToDB and the database to prepare it. Keys must still be sent as parameters. In the probe, about 500 batches with literal keys left 3,477 ad-hoc plans (489 MB) in SQL Server's plan cache, against 25 prepared plans (4 MB) with parameters. Expect one statement per batch size, as with `KeyFilter`.
+- **One statement for any number of keys.** LinqToDB keeps only 16 compiled queries that differ in nothing but the number of parameters, and compiles the others again every time. Keys written as literals would be worse: in the probe, about 500 such batches left 3,477 ad-hoc plans (489 MB) in SQL Server's plan cache, against 25 prepared plans (4 MB) with parameters.
+- **The collation is left to the database.** Rows come back with the position of the requested id, so the id of a row does not have to match a .NET string. Comparing ids in .NET is not reliable, because it can not reproduce every collation.
+- **One lookup per key.** Each id can read one entry at the end of the unique `(persistence_id, sequence_number)` index. This is expected for the journal, and has to be checked in the query plans.
 
-Probe, 25 ids, median (95th percentile), reading the latest snapshot. LinqToDB 6.5.1 kept each ordered lookup inside its branch and sent the ids as parameters on all four databases:
+What to know when reusing it:
+
+- **Only strings, and only one value per key.** A query with its own bounds for each key needs an extension of `KeyTable`, or has to apply the bounds in .NET after the read.
+- **Write `row.Column == key.Value` in this order.** SQLite uses the collation of the left side, and may not use the index otherwise.
+- **Each DAO has to detect the kind once.** `KeyTable.DetectAsync` reads the compatibility level on SQL Server, which is one extra statement for the first batch.
+- **A fallback is still needed on SQL Server and SQLite.** `KeyTable.CanContain` returns false if one of the keys has a NUL character or half of a surrogate pair, because JSON would change it. The whole batch then uses one parameter per id.
+
+### One parameter per id: the fallback
+
+`KeyFilter` is for databases and ids that `KeyTable` does not support. `PadToFixedSize` fills a batch up to 2, 4, 8, 16 or `batch-size` ids with unused ones, so there are few different statements. Two forms are possible:
+
+- **`MAX` with `GROUP BY`.** This is risky for the journal. A single `MAX` for one id can read one index entry. Grouped over several ids, a planner may read every index entry of each id (expected). An entity with 100,000 events would then slow down everyone in its batch. One row can also answer several ids that the collation treats as equal, so ids without a row have to be read again. For the journal that would happen in most batches that contain a new entity, because it has no events yet.
+- **One ordered lookup per id, combined with `UNION ALL`.** Every row has the position of its request, and a long history costs no more than a short one. The costs are longer SQL and more work for LinqToDB and the database to prepare it.
+
+Probe, 25 ids, median (95th percentile), reading the latest snapshot. It was made before `KeyTable` existed and compares only the forms with one parameter per id:
 
 | Database | Snapshots per id | MAX + join | `ROW_NUMBER` | `UNION ALL` |
 |---|---:|---:|---:|---:|
@@ -107,9 +150,7 @@ Probe, 25 ids, median (95th percentile), reading the latest snapshot. LinqToDB 6
 | MySQL 8 | 3 | 2.0 (2.7) ms | not measured | 5.6 (9.1) ms |
 | MySQL 8 | 1,000 | 1.3 (1.9) ms | not measured | 2.3 (3.3) ms |
 
-`UNION ALL` is the best form on SQL Server at any history length. On PostgreSQL it sometimes takes about 45 ms more, for a reason not yet known; server-side JIT compilation is one candidate to check. On MySQL it was slower at both history lengths. PR 434 therefore uses `UNION ALL` on SQL Server and MAX + join elsewhere.
-
-**Check this first for the journal:** MAX + join still reads one index entry per row of an id, and journals have far more rows per id than snapshot tables. Find the cause of the slow `UNION ALL` runs on PostgreSQL before choosing a form there, and test both with 100,000 events per id.
+For the journal this leaves one open choice. Older SQL Server should use `UNION ALL`, as for snapshots. On MySQL, `UNION ALL` was slower at both history lengths, but journals have far more rows per id. Compare both forms there with 100,000 events per id. The slow `UNION ALL` runs on PostgreSQL no longer matter, because PostgreSQL does not use this form.
 
 ## Summary of candidates
 
@@ -119,7 +160,7 @@ Probe, 25 ids, median (95th percentile), reading the latest snapshot. LinqToDB 6
 | Tag and all-events polling, idle | Every refresh, per stream | **Skip the empty query** | Measured: all idle event queries gone | Very small |
 | Live events by persistence id | Every refresh, per stream | Batch a "has new events" check | High with many idle streams | Medium |
 | Tag polling, busy journal | Every refresh, per stream | Maybe batch the same check | Depends on share of quiet tags | Medium |
-| Event replay | Per recovery with events to replay | Limit concurrency; batch short tails only if measured | Unclear | Small / large |
+| Event replay | Per recovery with events to replay | Limit concurrency only to bound connections; batch short tails only if measured | Unclear | Small / large |
 | Live persistence ids | Every refresh, per stream | Share one poller | High with several streams | Medium |
 | Maximum ordering | Once per "current" stream | Share, low priority | Low | Small |
 | Snapshot by sequence number or timestamp | Rare | Leave | Low | Small |
@@ -133,19 +174,25 @@ Probe, 25 ids, median (95th percentile), reading the latest snapshot. LinqToDB 6
 
 **What it does (verified).** `AsyncWriteJournal` calls `ReadHighestSequenceNrAsync` for every `ReplayMessages`, then replays only if there are events to read. An actor whose snapshot is current therefore does two reads: snapshot and highest sequence number. PR 434 bounds the first. The second still uses one connection per caller (`Journal/Dao/BaseByteArrayJournalDao.cs:238-246`).
 
-**Batched form.** The key is `(persistenceId, fromSequenceNr)` and the query is the one above. No row means 0, as today. With `delete-compatibility-mode` on, each key needs a second branch for the metadata table (`BaseByteArrayJournalDao.cs:762-793`).
+**Batched form.** The key is the persistence id, and the query is the `KeyTable` one above. No row means 0, as today.
+
+`fromSequenceNr` does not have to be sent. Today's query returns the highest number above `fromSequenceNr`, or 0 if there is none. That is the highest number of the id if it is above `fromSequenceNr`, and 0 otherwise, so each caller can apply its own bound after the read. Callers with the same id then share one key.
+
+With `delete-compatibility-mode` on, the metadata table is read as well (`BaseByteArrayJournalDao.cs:762-793`). The batch then needs a second lookup per id, and uses the higher of both numbers. The same rule for `fromSequenceNr` applies.
+
+MySQL and older SQL Server need the fallback; see [above](#one-parameter-per-id-the-fallback). An alternative is to leave batching off on MySQL at first, where it gained least for snapshots.
 
 **Correctness**
 
 - **Writes of the previous incarnation.** `SqlWriteJournal.cs:278-283` waits for a pending write of the same id before it calls the DAO. Queue the request after that wait, inside the DAO method. The batch then starts after the write has finished and gives the same guarantee as today. As today, this covers only writes made through the same journal actor.
 - **Never share a running query.** A query that started before the write committed could return an old number. The new incarnation would then reuse sequence numbers. The queue's current behaviour is safe; an optimisation that attaches callers to an in-flight read would not be.
-- **Consistency and fairness.** Each caller uses only its own number, and each branch is one small lookup, so a large entity should not delay others.
+- **Consistency and fairness.** Each caller uses only its own number. With `KeyTable` each id is one small lookup (expected), so a large entity should not delay others.
 - **Isolation level.** Keep `read-isolation-level`, and start the transaction inside the batch as `ReadLatestSnapshotsAsync` does.
 - **Circuit breaker.** This is the main new risk; see [Failure isolation](#failure-isolation).
 
-**Expected gain.** Fewer round trips and at most `parallelism` connections for this step. SQLite should gain most, because these reads currently compete for its write lock.
+**Expected gain.** Fewer round trips and at most `parallelism` connections for this step. SQLite should gain clearly, because each of these reads currently takes its write lock. The result is a single number and not a snapshot, so the number of round trips matters more than for snapshots, and the size of a batch matters less.
 
-**Measure.** Compare four variants: the current code, offloading only, a concurrency limit without batching, and full batching. Offloading alone may be enough. Recover 1, 16, 50 and 256 actors with a current snapshot, so no replay runs. Raise `max-concurrent-recoveries` for the 256 case, or the default of 50 will hide it. Compare total time, peak connections and the time for one actor. Repeat with 10 and 100,000 events per id, and compare the `UNION ALL` form with `GROUP BY`.
+**Measure.** Compare three variants: the current code, offloading only (not on SQLite), and full batching. Offloading alone may be enough if the number of connections is not a problem. A limit without batching did not pay off for snapshots and can be left out. Recover 1, 16, 50 and 256 actors with a current snapshot, so no replay runs, and add bursts of a random size. Raise `max-concurrent-recoveries` for the 256 case, or the default of 50 will hide it. Compare total time, peak connections and the time for one actor. Repeat with 10 and 100,000 events per id, and with added network latency. Check the query plans of the `KeyTable` form on all three databases, and compare `UNION ALL` with `GROUP BY` on MySQL.
 
 ### 2. Idle tag and all-events streams
 
@@ -181,9 +228,9 @@ One change in behaviour, from reading the code: an idle stream no longer fails w
 
 **What it does (verified).** Each live stream runs its full query every `refresh-interval` (1 s by default), whether or not there are new events (`Journal/Dao/BaseJournalDaoWithReadMessages.cs:81-111`). There is no check like the one for tags. A thousand live streams mean about a thousand queries per second at the default interval, all passing through the query throttler.
 
-**Batched form.** Do not batch the events. Batch the question "is there anything at or after `seqNr`?", using the query from candidate 1. Only streams with a hit then run their normal query.
+**Batched form.** Do not batch the events. Batch the question "is there anything at or after `seqNr`?". The query is the one from candidate 1, without the metadata table. Each stream compares the highest number of its id with its own `seqNr`, so nothing has to be sent besides the ids. Streams of the same id share one key. Only streams with a hit then run their normal query.
 
-A batch of one should skip the check and answer "yes" without touching the database. A lone stream then runs exactly the query it runs today.
+A batch with one key should skip the check and answer "yes" without touching the database. A lone stream then runs exactly the query it runs today.
 
 **Correctness**
 
@@ -199,9 +246,11 @@ A batch of one should skip the check and answer "yes" without touching the datab
 
 ### 4. Tag polling on a busy journal
 
-After the fix in candidate 2, a tag stream still queries whenever any event was written, even without its tag. The same check could work per tag: the highest `ordering_id` for the tag between the stream's offset and the safe maximum, with one `UNION ALL` branch per stream.
+After the fix in candidate 2, a tag stream still queries whenever any event was written, even without its tag. The same check could work per tag: the highest `ordering_id` for the tag, which each stream compares with its own offset. Tags are strings, so `KeyTable` can send them in one parameter, and one query serves all streams of a tag.
 
-It works only in `TagTable` mode; in CSV mode the check would cost as much as the query. If it finds nothing, the stream moves its offset to the safe maximum, as an empty result does today.
+The index is the open question. The plugin creates one on the tag alone (`Db/FooterGenerator.cs:229`, `268`, `294` and `309`). On PostgreSQL that does not contain `ordering_id`, so finding the highest one may read many rows of a frequent tag (expected). The check then needs a lower bound, such as the lowest offset in the batch, or an index on both columns. `KeyTable` can not send an offset for each tag.
+
+It works only in `TagTable` mode; in CSV mode the check would cost as much as the query. If it finds nothing above the offset, the stream moves its offset to the safe maximum, as an empty result does today.
 
 Do not batch the events themselves. Each stream has its own offset and row limit, and a slow consumer would hold the rows of a batch in memory.
 
@@ -213,13 +262,16 @@ Do not batch the events themselves. Each stream has its own offset and row limit
 
 **Why the simple version is a bad fit.** Twenty-five ids with up to 1,000 events each can mean 25,000 payloads in memory per query. A short replay waits for the longest one. Backpressure per actor is lost, because the batch is loaded before anyone consumes it.
 
-**First option: limit without batching.** A `BatchedReadQueue` with a batch size of 1 is a plain concurrency limit. It bounds connections with no new SQL and no extra memory per query. The limit would apply to each page of a replay, so a long replay goes back to the end of the queue between pages. That is fair to short replays but slows long ones under load. For SQLite, a limit of 1 may be a clear gain.
+**First option: limit without batching.** A `BatchedReadQueue` with a batch size of 1 is a plain concurrency limit. It bounds connections with no new SQL and no extra memory per query. Two equal requests would still be answered by one read, so the key has to identify the request, not only the persistence id. The limit would apply to each page of a replay, so a long replay goes back to the end of the queue between pages. That is fair to short replays but slows long ones under load.
+
+Do not expect this to be faster. For snapshots, a limit alone was slower than separate reads on PostgreSQL and gained nothing on SQLite. It is worth building only if replay uses too many connections.
 
 **Second option: batch short tails.** The journal already knows the upper bound of each replay, because it has just read the highest sequence number. `toSequenceNr - fromSequenceNr + 1` is therefore an upper bound on the rows. Requests could be grouped by that weight up to 1,000 rows in total, with longer replays running alone. This suits actors that recover from a recent snapshot. It bounds rows but not bytes, and needs:
 
-- a weighted queue, as the write queue has with `BatchWeighted`
+- a weighted queue, as the write queue has with `BatchWeighted`; `FairShareBatchReader` counts every key as 1
+- a range for each id in the query, which `KeyTable` can not send yet
 - order by sequence number within each id
-- the request position in every row, to avoid the collation problem
+- the request position in every row, which `KeyTable` provides
 - deserialization by each caller, not in the queue
 - a single read when the replay `max` is smaller than the range
 
@@ -231,7 +283,7 @@ These reads have no key: every caller asks the same question. The right variant 
 
 **Live persistence ids.** `PersistenceIds()` runs `SELECT DISTINCT` over the whole journal every `refresh-interval`, for each stream, and each stream remembers every id it has seen (`SqlReadJournal.cs:192-213`, `BaseByteReadArrayJournalDao.cs:59-81`). One shared poller per read journal would remove the duplicates. A larger improvement is to read only rows above the last safe ordering after the first pass. New subscribers still need the full set of known ids, and a slow subscriber must not block the others. Measure with 1, 5 and 20 streams on a large journal.
 
-**Maximum ordering.** Each `CurrentEventsByTag` and `CurrentAllEvents` reads it once at the start (`SqlReadJournal.cs:134-139` and `306-311`). Callers may share a query only if it starts after they asked. Otherwise a "current" query could miss events committed before it was called. A `BatchedReadQueue` with one constant key and a parallelism of 1 does this already. The lookup is a cheap read on the primary key, so it is worth doing only if many such streams start together.
+**Maximum ordering.** Each `CurrentEventsByTag` and `CurrentAllEvents` reads it once at the start (`SqlReadJournal.cs:134-139` and `306-311`). Callers may share a query only if it starts after they asked. Otherwise a "current" query could miss events committed before it was called. A `BatchedReadQueue` with one constant key and a parallelism of 1 does this already: all callers that wait for the same key get the same read, however many they are. The lookup is a cheap read on the primary key, so it is worth doing only if many such streams start together.
 
 The sequence actor's value is not a substitute, because it can lag behind the database.
 
@@ -239,12 +291,12 @@ The sequence actor's value is not a substitute, because it can lag behind the da
 
 ## Reads to leave alone
 
-- **Snapshot by maximum sequence number or timestamp** (`Snapshot/ByteArraySnapshotDao.cs:362-495`). Default recovery uses the latest snapshot. These run only for custom recovery criteria or a bounded `toSequenceNr`. Where the `UNION ALL` form is used, they could join as extra conditions per branch. They do not justify work of their own.
+- **Snapshot by maximum sequence number or timestamp** (`Snapshot/ByteArraySnapshotDao.cs:435-568`). Default recovery uses the latest snapshot. These run only for custom recovery criteria or a bounded `toSequenceNr`. Every request has its own bounds, which `KeyTable` can not send, so they can not simply join the batches of PR 434. They do not justify work of their own.
 - **Maximum before delete** (`BaseByteArrayJournalDao.cs:137-141`). It is followed by a write transaction for the same id, which costs more. Batching would save the cheaper half. Running both on one connection is the simpler improvement.
 - **Start of `FromEnd(n)`** (`BaseByteReadArrayJournalDao.cs:241-292`). It runs once per stream, with a different tag and count each time.
 - **All-events pages.** Streams differ only in offset, so there is no key to combine. Candidate 2 covers the idle case.
 
-One related fix: on SQL Server before 2017, tags are loaded with `orderings.Contains(...)` (`BaseByteReadArrayJournalDao.cs:429-434`). LinqToDB writes those values as literals, so this should fill the plan cache in the same way as the snapshot keys did. A join on the row query is likely better than `KeyFilter` here, because a page can hold hundreds of orderings.
+One related fix: on SQL Server before 2017, tags are loaded with `orderings.Contains(...)` (`BaseByteReadArrayJournalDao.cs:429-434`). LinqToDB writes those values as literals, so this should fill the plan cache in the same way as literal snapshot keys did in the probe. A join on the row query is likely better than `KeyFilter` here, because a page can hold hundreds of orderings. `KeyTable` is no help: it only takes strings, and of these versions only SQL Server 2016 has `OPENJSON`.
 
 ## Failure isolation
 
@@ -261,7 +313,7 @@ The failures must be consecutive, and callers of a failed batch fail together. O
 
 ## Connection budget
 
-Each queue has its own limit, so the limits add up. With candidate 1 at the same settings as snapshots, one ActorSystem with default settings could use 8 connections for snapshot loads, 8 for highest sequence numbers, 3 for journal writes and 100 for queries. Replay can use up to 50, less whatever the other recovery reads hold. Snapshot saves and all deletes come on top and have no limit.
+Each queue has its own limit, so the limits add up. With candidate 1 at the same settings as snapshots, one ActorSystem with default settings could use 8 connections for snapshot loads, 8 for highest sequence numbers (1 each on SQLite), 3 for journal writes and 100 for queries. Replay can use up to 50, less whatever the other recovery reads hold. Snapshot saves and all deletes come on top and have no limit.
 
 Queries are the largest part: `max-concurrent-queries` alone equals the usual pool size. That limit also leaks, see below.
 
@@ -289,17 +341,18 @@ For every candidate, compare batching off and on for:
 
 - **one reader**, to show the low-volume cost
 - **a burst** below, at and above the configured parallelism
+- **bursts of a random size**, because fixed sizes can hide statements that are compiled again
 - **time to finish all reads**, and the 95th percentile of a single read
 - **peak connections**, counted as the snapshot benchmark does
 - **statements executed**, which are less sensitive to machine noise than time
 - **plan cache entries** on SQL Server after several hundred batches
 
-Use SQLite, PostgreSQL and SQL Server, and check the query plan on MySQL. Compare against parallel single reads, because that is what the code does today. Add some network delay in at least one run: a local container hides most of the round-trip cost that batching saves.
+Use SQLite, PostgreSQL and SQL Server, and MySQL if the candidate uses the fallback there. Compare against parallel single reads, because that is what the code does today, and against offloading alone. Add some network delay in at least one run: a local container hides most of the round-trip cost. Latency makes every saved query worth more, but also every read that has to wait for a second round.
 
 ## Suggested order
 
 1. Change `<` to `<=` for idle streams, with a statement-count test. Done, see the verdict in candidate 2.
-2. Choose the query form for `HighestSequenceNr` per database, with 10 and 100,000 events per id, and find the cause of the slow `UNION ALL` runs on PostgreSQL.
-3. Batch `HighestSequenceNr` and benchmark it.
+2. Check the `KeyTable` query for `HighestSequenceNr` on PostgreSQL, SQL Server and SQLite, with 10 and 100,000 events per id. Choose the form for MySQL, or leave batching off there.
+3. Batch `HighestSequenceNr` and benchmark it against offloading alone, with and without added latency.
 4. Fix the permit leak (done, see [the permit leak](#the-permit-leak)), then add the check for live `EventsByPersistenceId`.
 5. Decide on replay, tag checks and shared persistence ids from measurements.
