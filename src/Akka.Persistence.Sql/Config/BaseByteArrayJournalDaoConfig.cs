@@ -17,6 +17,7 @@ namespace Akka.Persistence.Sql.Config
             DbRoundTripBatchSize = config.GetInt("db-round-trip-max-batch-size", 1000);
             DbRoundTripTagBatchSize = config.GetInt("db-round-trip-max-tag-batch-size", 1000);
             PreferParametersOnMultiRowInsert = config.GetBoolean("prefer-parameters-on-multirow-insert");
+            ParameterizePayloadsFromBytes = config.GetInt("parameterize-payloads-from-bytes", 4000);
             ReplayBatchSize = config.GetInt("replay-batch-size", 1000);
             Parallelism = config.GetInt("parallelism", 2);
             MaxRowByRowSize = config.GetInt("max-row-by-row-size", 100);
@@ -42,6 +43,13 @@ namespace Akka.Persistence.Sql.Config
         }
 
         public bool PreferParametersOnMultiRowInsert { get; }
+
+        /// <summary>
+        ///     Average payload size, in bytes, from which a multi-row journal insert sends its values as
+        ///     parameters instead of writing them into the SQL text. Tag rows are not affected.
+        ///     <c>0</c> or less turns this off. <see cref="PreferParametersOnMultiRowInsert" /> always uses parameters.
+        /// </summary>
+        public int ParameterizePayloadsFromBytes { get; }
 
         public int DbRoundTripBatchSize { get; }
 

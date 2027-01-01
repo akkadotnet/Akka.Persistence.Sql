@@ -139,6 +139,7 @@ namespace Akka.Persistence.Sql.Hosting.Tests
                 TagTableQueryableInsertMode = TagTableQueryableInsertMode.Inline,
                 AsQueryableInsertSqlLengthLimit = 1_000_000,
                 AsQueryableInsertMaxParameters = 700,
+                ParameterizePayloadsFromBytes = 500,
                 DatabaseOptions = new JournalDatabaseOptions(DatabaseMapping.SqlServer)
                 {
                     SchemaName = "schema",
@@ -198,6 +199,7 @@ namespace Akka.Persistence.Sql.Hosting.Tests
             Assert.Equal(TagTableQueryableInsertMode.Inline, journalConfig.DaoConfig.TagTableQueryableInsertMode);
             Assert.Equal(1_000_000, journalConfig.DaoConfig.AsQueryableInsertSqlLengthLimit);
             Assert.Equal(700, journalConfig.DaoConfig.AsQueryableInsertMaxParameters);
+            Assert.Equal(500, journalConfig.DaoConfig.ParameterizePayloadsFromBytes);
 
             Assert.Equal("schema", journalConfig.TableConfig.SchemaName);
 

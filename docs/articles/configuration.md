@@ -55,6 +55,16 @@ Controls whether Linq2Db will try to use parameters instead of building raw stri
 
 Linq2Db is incredibly fast and memory efficient at building binary strings. In most cases, this will be faster than the cost of parsing/marshalling parameters by ADO and the DB.
 
+## `parameterize-payloads-from-bytes`
+
+Multi-row journal inserts switch to parameters when the average payload of the rows is at least this many bytes (default `4000`). In the SQL text a payload takes two characters per byte, which makes large payloads slow and allocates many times their size.
+
+  - Only journal rows are affected, never tag rows.
+  - `prefer-parameters-on-multirow-insert = true` always uses parameters, so this setting then has no effect.
+  - `0` turns it off.
+  - 4,000 bytes was a safe value on PostgreSQL, SQL Server, MySQL and SQLite. On PostgreSQL parameters were already faster from about 500 bytes.
+  - With Akka.Hosting, use `ParameterizePayloadsFromBytes` on `SqlJournalOptions`.
+
 ## `tagtable-asqueryable-insert-mode`
 
 Controls how journal rows are inserted for batches containing tagged events when `tag-write-mode` is `TagTable`. Only applies to SQL Server, PostgreSQL and SQLite; other providers use the standard path.
@@ -141,6 +151,10 @@ akka.persistence {
       # Somewhat counterintuitively, this is faster than using parameters in most cases,
       # But if you would prefer parameters, you can set this to true.
       prefer-parameters-on-multirow-insert = false
+
+      # Multi-row journal inserts switch to parameters when the average payload of the rows
+      # is at least this many bytes. Set to 0 to turn this off.
+      parameterize-payloads-from-bytes = 4000
 
       # Denotes the number of messages retrieved
       # Per round-trip to DB on recovery.

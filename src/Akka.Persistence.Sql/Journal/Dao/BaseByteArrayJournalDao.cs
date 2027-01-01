@@ -671,10 +671,29 @@ namespace Akka.Persistence.Sql.Journal.Dao
                             xs.Count > config.MaxRowByRowSize
                                 ? BulkCopyType.Default
                                 : BulkCopyType.MultipleRows)
-                        .WithUseParameters(config.PreferParametersOnMultiRowInsert)
+                        .WithUseParameters(UseParametersForJournalRows(xs, config))
                         .WithMaxBatchSize(config.DbRoundTripBatchSize),
                     xs,
                     token);
+
+        /// <summary>
+        /// Payloads in the SQL text are written as hex, which costs more than parameters once they are large.
+        /// For small payloads the cost of the parameters themselves is higher.
+        /// </summary>
+        private static bool UseParametersForJournalRows(Seq<JournalRow> xs, BaseByteArrayJournalDaoConfig config)
+        {
+            if (config.PreferParametersOnMultiRowInsert)
+                return true;
+
+            if (config.ParameterizePayloadsFromBytes <= 0)
+                return false;
+
+            var payloadBytes = 0L;
+            foreach (var row in xs)
+                payloadBytes += row.Message?.Length ?? 0;
+
+            return payloadBytes >= (long)config.ParameterizePayloadsFromBytes * xs.Count;
+        }
 
         // By using a custom flatten here, we avoid an Enumerable/LINQ allocation
         // And are able to have a little more control over default capacity of array.
