@@ -6,12 +6,14 @@
 
 using System;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
 using Akka.Actor;
 using Akka.Configuration;
 using Akka.Persistence.Sql.Benchmarks.SnapshotLoad;
 using Akka.Persistence.Sql.Tests.Common.Containers;
+using BenchmarkDotNet.Attributes;
 using BenchmarkDotNet.Running;
 using LanguageExt.UnitsOfMeasure;
 
@@ -26,7 +28,13 @@ namespace Akka.Persistence.Sql.Benchmarks
 
             if (args.Length == 0 || !args[0].Contains("generate", StringComparison.InvariantCultureIgnoreCase))
             {
-                BenchmarkSwitcher.FromAssembly(Assembly.GetExecutingAssembly()).Run(args);
+                // The snapshot load benchmark needs the databases that only its own command starts and fills.
+                var benchmarks = Assembly.GetExecutingAssembly()
+                    .GetExportedTypes()
+                    .Where(type => type != typeof(SnapshotLoadBenchmark))
+                    .Where(type => type.GetMethods().Any(method => method.IsDefined(typeof(BenchmarkAttribute))))
+                    .ToArray();
+                BenchmarkSwitcher.FromTypes(benchmarks).Run(args);
                 return 0;
             }
 

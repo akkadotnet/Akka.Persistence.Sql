@@ -277,8 +277,10 @@ namespace Akka.Persistence.Sql.Tests.Utility
             return (request, await NextRead());
         }
 
-        private async Task CompleteReadsUntil(Task done)
+        private async Task CompleteReadsUntil(Task requests)
         {
+            // Fails after the deadline, or the loop would never end if a request is not completed.
+            var done = requests.WaitAsync(Deadline);
             while (!done.IsCompleted)
             {
                 if (await _readStarted.WaitAsync(20) && _reads.TryDequeue(out var read))

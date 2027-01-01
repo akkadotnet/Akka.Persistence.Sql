@@ -131,10 +131,25 @@ namespace Akka.Persistence.Sql.Benchmarks.SnapshotLoad
             finally
             {
                 foreach (var database in seeded)
-                    await database.DropTableAsync(SnapshotLoadStore.TableName);
+                    await CleanUpAsync(async () => await database.DropTableAsync(SnapshotLoadStore.TableName));
                 BenchmarkDatabase.ClearPools();
                 foreach (var disposable in started)
-                    await disposable.DisposeAsync();
+                    await CleanUpAsync(async () => await disposable.DisposeAsync());
+            }
+        }
+
+        /// <summary>
+        ///     A failure must not keep the other containers running, or hide the exception that ended the benchmark.
+        /// </summary>
+        private static async Task CleanUpAsync(Func<Task> cleanUp)
+        {
+            try
+            {
+                await cleanUp();
+            }
+            catch (Exception e)
+            {
+                await Console.Error.WriteLineAsync($"Failed to clean up: {e}");
             }
         }
 

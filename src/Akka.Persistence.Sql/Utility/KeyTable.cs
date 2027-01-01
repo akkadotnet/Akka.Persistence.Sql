@@ -16,6 +16,7 @@ using LinqToDB;
 using LinqToDB.Data;
 using LinqToDB.DataProvider.PostgreSQL;
 using LinqToDB.DataProvider.SqlServer;
+using LinqToDB.Internal.DataProvider.PostgreSQL;
 using LinqToDB.Internal.DataProvider.SqlServer;
 using LinqToDB.Mapping;
 
@@ -52,6 +53,9 @@ namespace Akka.Persistence.Sql.Utility
         // OPENJSON needs SQL Server 2016, and a database that is not set to behave like an older version.
         private const int OpenJsonCompatibilityLevel = 130;
 
+        // The longest nvarchar that is not nvarchar(max), in UTF-16 code units.
+        private const int SqlServerMaxKeyLength = 4000;
+
         public static async Task<KeyTableKind> DetectAsync(AkkaDataConnection connection, CancellationToken token)
         {
             var provider = connection.DataProvider;
@@ -68,10 +72,11 @@ namespace Akka.Persistence.Sql.Utility
                 return level >= OpenJsonCompatibilityLevel ? KeyTableKind.SqlServerJson : KeyTableKind.None;
             }
 
-            if (provider.Name.StartsWith(ProviderName.PostgreSQL, StringComparison.OrdinalIgnoreCase))
+            if (provider is PostgreSQLDataProvider postgreSql)
             {
-                // Version 9.2 has no LATERAL, which reading the latest row of every key needs.
-                return provider.SqlProviderFlags.IsApplyJoinSupported ? KeyTableKind.PostgreSqlArray : KeyTableKind.None;
+                // Version 9.2 has no LATERAL, which reading the latest row of every key needs, and 9.3 has no
+                // WITH ORDINALITY. LinqToDB does not distinguish 9.3 from 9.4, so 9.4 is left out as well.
+                return postgreSql.Version >= PostgreSQLVersion.v95 ? KeyTableKind.PostgreSqlArray : KeyTableKind.None;
             }
 
             return provider.Name.StartsWith(ProviderName.SQLite, StringComparison.OrdinalIgnoreCase)
@@ -85,15 +90,19 @@ namespace Akka.Persistence.Sql.Utility
         /// <remarks>
         ///     Some versions of SQLite end a JSON string at a NUL character, which finds the rows of another key.
         ///     JSON also has no way to keep half of a surrogate pair, which is read here as U+FFFD.
+        ///     <see cref="Create"/> casts the keys on SQL Server, which cuts off longer ones.
         /// </remarks>
         public static bool CanContain(KeyTableKind kind, IEnumerable<string> keys)
             => kind switch
             {
                 KeyTableKind.PostgreSqlArray => true,
-                KeyTableKind.SqlServerJson or KeyTableKind.SqliteJson
-                    => !keys.Any(static key => key.EnumerateRunes().Any(static rune => rune.Value is 0 or 0xFFFD)),
+                KeyTableKind.SqlServerJson => keys.All(static key => key.Length <= SqlServerMaxKeyLength && IsKeptByJson(key)),
+                KeyTableKind.SqliteJson => keys.All(IsKeptByJson),
                 _ => false,
             };
+
+        private static bool IsKeptByJson(string key)
+            => !key.EnumerateRunes().Any(static rune => rune.Value is 0 or 0xFFFD);
 
         public static IQueryable<KeyTableRow> Create(
             AkkaDataConnection connection,
@@ -119,7 +128,7 @@ namespace Akka.Persistence.Sql.Utility
                         .Select(key => new KeyTableRow
                         {
                             Position = SqlFn.Cast(key.Key, SqlType.BigInt)!.Value,
-                            Value = SqlFn.Cast(key.Value, SqlType.NVarChar(4000))!,
+                            Value = SqlFn.Cast(key.Value, SqlType.NVarChar(SqlServerMaxKeyLength))!,
                         });
                 }
 

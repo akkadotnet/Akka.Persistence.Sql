@@ -117,6 +117,24 @@ namespace Akka.Persistence.Sql.Tests
                 Assert.Equal(expected, await ReadAll(batched, ids.ToArray()));
         }
 
+        [Fact(DisplayName = "Long ids should not be cut off")]
+        public async Task LongIds()
+        {
+            using var batched = await CreateDao();
+            using var separate = await CreateDao(batching: false);
+            await Save(separate, "a", 1);
+
+            // Without the end it would be equal to "a" on SQL Server, which ignores trailing spaces.
+            var longId = "a" + new string(' ', 3999) + "b";
+            Assert.Null(await Read(separate, longId));
+            for (var round = 0; round < 20; round++)
+            {
+                Assert.Equal(
+                    [null, null, "a@1", null, null, null],
+                    await ReadAll(batched, ["none-1", "none-2", "a", longId, longId + "c", longId + "d"]));
+            }
+        }
+
         protected async Task Execute(params string[] statements)
         {
             await using var connection = new DataConnection(new DataOptions().UseConnectionString(_container.ProviderName, _container.ConnectionString));
