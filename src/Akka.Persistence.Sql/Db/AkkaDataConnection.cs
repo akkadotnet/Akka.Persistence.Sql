@@ -44,6 +44,8 @@ namespace Akka.Persistence.Sql.Db
 
         public IDataProvider DataProvider => _connection.DataProvider;
 
+        internal DataConnection Context => _connection;
+
         internal bool SupportsTagTableQueryableInsert
             => DataProvider.Name.StartsWith(LinqToDB.ProviderName.SqlServer, StringComparison.OrdinalIgnoreCase)
                || DataProvider.Name.StartsWith(LinqToDB.ProviderName.PostgreSQL, StringComparison.OrdinalIgnoreCase)

@@ -548,6 +548,25 @@ akka.persistence {
       # Valid values: "read-committed", "read-uncommitted", "repeatable-read", "serializable", "snapshot", or "unspecified"
       write-isolation-level = unspecified
 
+      # Combines concurrent reads of the latest snapshot of different persistence ids into fewer queries.
+      # This limits the number of connections used when many persistent actors recover at the same time.
+      # Reads that ask for a maximum sequence number or timestamp are not combined.
+      latest-snapshot-batching {
+        # If off, every read runs its own query on its own connection.
+        enabled = on
+
+        # Maximum number of queries, and so connections, running at the same time.
+        # Reads that wait at the same time are divided over the queries that can still be started.
+        # "auto" uses 1 for SQLite and 8 for all other databases.
+        # Do not use more than 1 for SQLite without measuring it: by default its transactions take the
+        # write lock, also for reads, and parallel reads can then be far slower.
+        parallelism = auto
+
+        # Maximum number of persistence ids combined into one query.
+        # Use a smaller value if snapshots are very large.
+        batch-size = 25
+      }
+
       default {
         schema-name = null
         snapshot {

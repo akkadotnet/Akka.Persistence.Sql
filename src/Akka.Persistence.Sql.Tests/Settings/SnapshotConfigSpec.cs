@@ -5,6 +5,7 @@
 // -----------------------------------------------------------------------
 
 using System;
+using LinqToDB;
 using System.Data;
 using Akka.Configuration;
 using Akka.Persistence.Sql.Config;
@@ -51,6 +52,38 @@ namespace Akka.Persistence.Sql.Tests.Settings
 
             var table = snapshotConfig.GetConfig("snapshot");
             Assert.Equal("snapshot", table.GetString("table-name", "invalid"));
+        }
+
+        [Fact(DisplayName = "Latest snapshot batching should be read from HOCON and kept by WithDataOptions")]
+        public void LatestSnapshotBatchingTest()
+        {
+            var defaults = _defaultConfig.GetConfig("akka.persistence.snapshot-store.sql");
+            var batching = new SnapshotConfig(defaults).LatestSnapshotBatching;
+            Assert.True(batching.Enabled);
+            Assert.Null(batching.Parallelism);
+            Assert.Equal(1, batching.ParallelismFor(isSqlite: true));
+            Assert.Equal(8, batching.ParallelismFor(isSqlite: false));
+            Assert.Equal(25, batching.BatchSize);
+
+            var custom = ConfigurationFactory
+                .ParseString("latest-snapshot-batching { enabled = off, parallelism = 3, batch-size = 7 }")
+                .WithFallback(defaults);
+            batching = new SnapshotConfig(custom).WithDataOptions(new DataOptions()).LatestSnapshotBatching;
+            Assert.False(batching.Enabled);
+            Assert.Equal(3, batching.Parallelism);
+            Assert.Equal(3, batching.ParallelismFor(isSqlite: true));
+            Assert.Equal(3, batching.ParallelismFor(isSqlite: false));
+            Assert.Equal(7, batching.BatchSize);
+
+            var invalid = ConfigurationFactory
+                .ParseString("latest-snapshot-batching.parallelism = 0")
+                .WithFallback(defaults);
+            Assert.Throws<ArgumentOutOfRangeException>(() => new SnapshotConfig(invalid));
+
+            invalid = ConfigurationFactory
+                .ParseString("latest-snapshot-batching.parallelism = many")
+                .WithFallback(defaults);
+            Assert.Throws<ArgumentException>(() => new SnapshotConfig(invalid));
         }
 
         [Fact(DisplayName = "Default snapshot config should contain default values")]

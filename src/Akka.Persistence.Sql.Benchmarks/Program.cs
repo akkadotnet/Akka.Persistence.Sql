@@ -6,11 +6,14 @@
 
 using System;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
 using Akka.Actor;
 using Akka.Configuration;
+using Akka.Persistence.Sql.Benchmarks.SnapshotLoad;
 using Akka.Persistence.Sql.Tests.Common.Containers;
+using BenchmarkDotNet.Attributes;
 using BenchmarkDotNet.Running;
 using LanguageExt.UnitsOfMeasure;
 
@@ -18,12 +21,21 @@ namespace Akka.Persistence.Sql.Benchmarks
 {
     public static class Program
     {
-        public static async Task Main(string[] args)
+        public static async Task<int> Main(string[] args)
         {
+            if (args.Length > 0 && args[0].Equals("snapshot-load", StringComparison.InvariantCultureIgnoreCase))
+                return await SnapshotLoadCommand.RunAsync(args[1..]);
+
             if (args.Length == 0 || !args[0].Contains("generate", StringComparison.InvariantCultureIgnoreCase))
             {
-                BenchmarkSwitcher.FromAssembly(Assembly.GetExecutingAssembly()).Run(args);
-                return;
+                // The snapshot load benchmark needs the databases that only its own command starts and fills.
+                var benchmarks = Assembly.GetExecutingAssembly()
+                    .GetExportedTypes()
+                    .Where(type => type != typeof(SnapshotLoadBenchmark))
+                    .Where(type => type.GetMethods().Any(method => method.IsDefined(typeof(BenchmarkAttribute))))
+                    .ToArray();
+                BenchmarkSwitcher.FromTypes(benchmarks).Run(args);
+                return 0;
             }
 
             if (args[0].Equals("generate", StringComparison.InvariantCultureIgnoreCase))
@@ -70,6 +82,8 @@ benchmark {
                 Console.WriteLine($"Connection String: {fixture.ConnectionString}");
                 Console.WriteLine($"Provider Name: {fixture.ProviderName}");
             }
+
+            return 0;
         }
     }
 }

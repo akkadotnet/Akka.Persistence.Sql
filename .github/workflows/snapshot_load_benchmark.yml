@@ -1,0 +1,63 @@
+name: Snapshot load benchmark
+
+on:
+  pull_request:
+    branches: [ dev, master, v1.5 ]
+    paths:
+      - 'src/Akka.Persistence.Sql/Snapshot/**'
+      - 'src/Akka.Persistence.Sql/Utility/BatchedReadQueue.cs'
+      - 'src/Akka.Persistence.Sql/Utility/FairShareBatchReader.cs'
+      - 'src/Akka.Persistence.Sql/Utility/KeyFilter.cs'
+      - 'src/Akka.Persistence.Sql/Utility/KeyTable.cs'
+      - 'src/Akka.Persistence.Sql.Benchmarks/SnapshotLoad/**'
+      - '.github/workflows/snapshot_load_benchmark.yml'
+  workflow_dispatch:
+    inputs:
+      full:
+        description: 'Run the full benchmark instead of the quick one'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: snapshot-load-benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    name: ${{ matrix.database }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        database: [ sqlite, postgresql, sqlserver ]
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v6.0.2
+
+    - name: Install .NET SDK
+      uses: actions/setup-dotnet@v5.0.0
+      with:
+        global-json-file: global.json
+
+    # Shared runners are noisy: this shows that the benchmark works and catches large regressions only.
+    - name: Run benchmark
+      run: >
+        dotnet run -c Release --project src/Akka.Persistence.Sql.Benchmarks --
+        snapshot-load ${{ matrix.database }} ${{ inputs.full != true && '--quick' || '' }} --artifacts artifacts
+
+    - name: Write summary
+      run: |
+        cat artifacts/results/*-report-github.md >> "$GITHUB_STEP_SUMMARY"
+        echo >> "$GITHUB_STEP_SUMMARY"
+        cat artifacts/snapshot-load-connections.md >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Upload results
+      uses: actions/upload-artifact@v4
+      with:
+        name: snapshot-load-${{ matrix.database }}
+        path: artifacts/

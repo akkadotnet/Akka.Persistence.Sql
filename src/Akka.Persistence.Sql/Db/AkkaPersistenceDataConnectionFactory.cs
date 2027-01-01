@@ -415,6 +415,9 @@ namespace Akka.Persistence.Sql.Db
             return _cloneConnection.Value.Clone();
         }
 
+        internal bool IsSqlite
+            => _opts.ConnectionOptions.ProviderName!.Contains("sqlite", StringComparison.OrdinalIgnoreCase);
+
         internal bool HasRetryPolicy
             => _opts.RetryPolicyOptions.RetryPolicy is not null ||
                _opts.RetryPolicyOptions.Factory is not null;
