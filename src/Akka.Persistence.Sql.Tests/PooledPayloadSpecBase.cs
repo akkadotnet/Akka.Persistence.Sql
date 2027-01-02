@@ -194,7 +194,7 @@ public abstract class PooledPayloadSpecBase(ITestOutputHelper output) : Akka.Tes
     [Theory]
     [InlineData(1)]
     [InlineData(3)]
-    public async Task Memory_is_kept_for_a_retry(int count)
+    public async Task Memory_of_a_retried_write_is_not_returned(int count)
     {
         Assert.SkipUnless(CancelsCommands, "The first attempt is made to fail by cancelling it.");
         TrackingPool pool = null!;
@@ -207,7 +207,26 @@ public abstract class PooledPayloadSpecBase(ITestOutputHelper output) : Akka.Tes
 
         await fixture.WriteAsync("pid", Events(count)).WaitAsync(Deadline);
 
+        // The retry succeeded, but the driver may still be reading the memory for the first attempt
         Assert.Equal(1, policy.Retries);
+        pool.AssertNoneReturned(Supported ? count : 0);
+        await AssertStored(fixture, "pid", count);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public async Task Memory_is_returned_when_a_retry_policy_had_nothing_to_do(int count)
+    {
+        var policy = new RetryOnce { BeforeRetry = () => { } };
+        await using var fixture = await JournalPayloadFixture.Create(
+            Sys, ProviderName, ConnectionString, "", o => o.UseRetryPolicy(policy));
+        var pool = UsePool(fixture);
+
+        await fixture.WriteAsync("pid", Events(count)).WaitAsync(Deadline);
+
+        Assert.Equal(0, policy.Retries);
+        Assert.Equal(Supported ? count : 0, pool.Returned);
         pool.AssertAllReturned();
         await AssertStored(fixture, "pid", count);
     }

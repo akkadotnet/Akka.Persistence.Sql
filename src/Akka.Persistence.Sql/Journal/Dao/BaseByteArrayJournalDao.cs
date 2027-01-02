@@ -351,7 +351,11 @@ namespace Akka.Persistence.Sql.Journal.Dao
                     await ConnectionFactory.ExecuteWithTransactionAsync(
                         WriteIsolationLevel,
                         cts.Token,
-                        async (connection, token) => await connection.InsertAsync(xs.Head, token));
+                        async (connection, token) =>
+                        {
+                            StartPooledWriteAttempt(connection, xs);
+                            await connection.InsertAsync(xs.Head, token);
+                        });
                     break;
                 }
 
@@ -361,8 +365,27 @@ namespace Akka.Persistence.Sql.Journal.Dao
             }
 
             // Only reached when the write succeeded, including its commit and retries. After a failed or cancelled
-            // write the driver may still be reading the memory, so that is left to the garbage collector.
+            // attempt the driver may still be reading the memory, so that is left to the garbage collector.
             ReturnPooledPayloads(xs);
+        }
+
+        /// <summary>
+        /// Counts the attempts to write pooled payloads. Has to be called at the start of every transaction attempt.
+        /// A retry policy can also repeat a single command, which counts as another attempt.
+        /// </summary>
+        private static void StartPooledWriteAttempt(AkkaDataConnection connection, Seq<JournalRow> xs)
+        {
+            if (!xs.Exists(static r => r.PooledMessage is not null))
+                return;
+
+            CountAttempt();
+            connection.AttemptFailed = CountAttempt;
+
+            void CountAttempt()
+            {
+                foreach (var row in xs)
+                    row.PooledWriteAttempts++;
+            }
         }
 
         private static void ReturnPooledPayloads(Seq<JournalRow> xs)
@@ -371,7 +394,8 @@ namespace Akka.Persistence.Sql.Journal.Dao
             {
                 var payload = row.PooledMessage;
                 row.PooledMessage = null;
-                payload?.Dispose();
+                if (row.PooledWriteAttempts == 1)
+                    payload?.Dispose();
             }
         }
 
@@ -383,6 +407,7 @@ namespace Akka.Persistence.Sql.Journal.Dao
                 cts.Token,
                 async (connection, token) =>
                 {
+                    StartPooledWriteAttempt(connection, xs);
                     if (_tagWriteMode == TagMode.Csv)
                     {
                         await BulkInsertNoTagTableTags(connection, xs, JournalConfig.DaoConfig, token);

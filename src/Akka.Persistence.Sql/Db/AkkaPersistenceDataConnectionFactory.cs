@@ -411,12 +411,17 @@ namespace Akka.Persistence.Sql.Db
 
         public AkkaDataConnection GetConnection()
         {
-            if (!_useCloneDataConnection)
-                return new AkkaDataConnection(
+            var connection = _useCloneDataConnection
+                ? _cloneConnection.Value.Clone()
+                : new AkkaDataConnection(
                     _opts.ConnectionOptions.ProviderName!,
                     new DataConnection(_opts));
 
-            return _cloneConnection.Value.Clone();
+            // Known before the first pooled payload is made
+            if (_supportsPooledPayloads == true)
+                connection.ObserveFailedAttempts();
+
+            return connection;
         }
 
         /// <summary>

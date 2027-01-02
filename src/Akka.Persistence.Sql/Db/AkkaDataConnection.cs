@@ -121,6 +121,21 @@ namespace Akka.Persistence.Sql.Db
             }
         }
 
+        /// <summary>
+        ///     Called for every command attempt that failed, also when the retry policy repeats it successfully.
+        ///     Needs <see cref="ObserveFailedAttempts" />.
+        /// </summary>
+        internal Action? AttemptFailed { get; set; }
+
+        /// <summary>
+        ///     Has to be called before the connection is opened, because LinqToDB reads the retry policy then.
+        /// </summary>
+        internal void ObserveFailedAttempts()
+        {
+            if (_connection.RetryPolicy is { } policy)
+                _connection.RetryPolicy = new ObservedRetryPolicy(policy, () => AttemptFailed?.Invoke());
+        }
+
         internal IRetryPolicy? DetachRetryPolicy()
         {
             var retryPolicy = _connection.RetryPolicy;

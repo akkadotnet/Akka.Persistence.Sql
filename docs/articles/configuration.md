@@ -72,7 +72,7 @@ When `true` (the default), payloads of at least `parameterize-payloads-from-byte
   - the payload's serializer is a native `SerializerV2`. Serializers written against the older API, and `byte[]` events, don't change.
   - the driver accepts pooled memory: Npgsql 8 or later, MySqlConnector 2 or later, or Microsoft.Data.Sqlite 11 or later. SQL Server, MySql.Data and System.Data.SQLite still get a `byte[]`.
 
-Memory is returned to the pool only after the write has been committed. Payloads of failed writes are left to the garbage collector. The pool keeps returned memory for later writes, so after a burst of large events the process can hold on to some of it: about 100 MB after 3,200 parallel events of 100 KB in our test. If that matters more than allocations, set this to `false`. Tagged batches written with `tagtable-asqueryable-insert-mode`, and snapshots, still use a `byte[]`.
+Memory is returned to the pool only after the write has been committed. Payloads of writes that failed or had to be retried are left to the garbage collector. The pool keeps returned memory for later writes, so after a burst of large events the process can hold on to some of it: about 100 MB after 3,200 parallel events of 100 KB in our test. If that matters more than allocations, set this to `false`. Tagged batches written with `tagtable-asqueryable-insert-mode`, and snapshots, still use a `byte[]`.
 
 ## `tagtable-asqueryable-insert-mode`
 

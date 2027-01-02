@@ -42,6 +42,12 @@ namespace Akka.Persistence.Sql.Journal.Types
         /// </summary>
         internal IMemoryOwner<byte>? PooledMessage { get; set; }
 
+        /// <summary>
+        ///     How often writing <see cref="PooledMessage" /> was started. After a second attempt its memory can't be
+        ///     returned, because the driver may still be reading it for the attempt that failed.
+        /// </summary>
+        internal int PooledWriteAttempts { get; set; }
+
         internal int PayloadLength => PooledMessage?.Memory.Length ?? Message?.Length ?? 0;
 
         /// <summary>This row, or a copy with the payload in its own array if it is in pooled memory.</summary>
