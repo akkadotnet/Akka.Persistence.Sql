@@ -44,6 +44,9 @@ namespace Akka.Persistence.Sql.Journal.Dao
         protected readonly ILoggingAdapter Logger;
         protected readonly FlowPersistentRepresentationSerializer<JournalRow> Serializer;
 
+        // Only for rows that go through the write queue, because that returns the memory
+        internal readonly ByteArrayJournalSerializer? PooledSerializer;
+
         protected readonly ISourceQueueWithComplete<WriteQueueEntry> WriteQueue;
 
         protected BaseByteArrayJournalDao(
@@ -60,6 +63,13 @@ namespace Akka.Persistence.Sql.Journal.Dao
             Logger = logger;
             JournalConfig = config;
             Serializer = new ByteArrayJournalSerializer(config, serializer, config.PluginConfig.TagSeparator, selfUuid);
+            if (config.DaoConfig is { UsePooledPayloads: true, ParameterizePayloadsFromBytes: > 0 })
+            {
+                PooledSerializer = new ByteArrayJournalSerializer(config, serializer, config.PluginConfig.TagSeparator, selfUuid)
+                {
+                    PoolPayloadsFromBytes = config.DaoConfig.ParameterizePayloadsFromBytes,
+                };
+            }
             _deserializeFlowMapped = Serializer.DeserializeFlow().Select(MessageWithBatchMapper());
             _tagWriteMode = JournalConfig.PluginConfig.TagMode;
             // Resolve provider support from the actual connection: DataOptions can override the HOCON name.
@@ -116,7 +126,10 @@ namespace Akka.Persistence.Sql.Journal.Dao
             CancellationToken cancellationToken,
             long timeStamp = 0)
         {
-            var serializedTries = Serializer.Serialize(messages, timeStamp);
+            var serializer = PooledSerializer is not null && ConnectionFactory.SupportsPooledPayloads
+                ? PooledSerializer
+                : Serializer;
+            var serializedTries = serializer.Serialize(messages, timeStamp);
 
             // Fold our List of Lists into a single sequence
             var rows = Seq(FlattenListOfListsToList(serializedTries));
@@ -338,13 +351,51 @@ namespace Akka.Persistence.Sql.Journal.Dao
                     await ConnectionFactory.ExecuteWithTransactionAsync(
                         WriteIsolationLevel,
                         cts.Token,
-                        async (connection, token) => await connection.InsertAsync(xs.Head, token));
+                        async (connection, token) =>
+                        {
+                            StartPooledWriteAttempt(connection, xs);
+                            await connection.InsertAsync(xs.Head, token);
+                        });
                     break;
                 }
 
                 default:
                     await InsertMultiple(xs, cancellationTokens);
                     break;
+            }
+
+            // Only reached when the write succeeded, including its commit and retries. After a failed or cancelled
+            // attempt the driver may still be reading the memory, so that is left to the garbage collector.
+            ReturnPooledPayloads(xs);
+        }
+
+        /// <summary>
+        /// Counts the attempts to write pooled payloads. Has to be called at the start of every transaction attempt.
+        /// A retry policy can also repeat a single command, which counts as another attempt.
+        /// </summary>
+        private static void StartPooledWriteAttempt(AkkaDataConnection connection, Seq<JournalRow> xs)
+        {
+            if (!xs.Exists(static r => r.PooledMessage is not null))
+                return;
+
+            CountAttempt();
+            connection.AttemptFailed = CountAttempt;
+
+            void CountAttempt()
+            {
+                foreach (var row in xs)
+                    row.PooledWriteAttempts++;
+            }
+        }
+
+        private static void ReturnPooledPayloads(Seq<JournalRow> xs)
+        {
+            foreach (var row in xs)
+            {
+                var payload = row.PooledMessage;
+                row.PooledMessage = null;
+                if (row.PooledWriteAttempts == 1)
+                    payload?.Dispose();
             }
         }
 
@@ -356,6 +407,7 @@ namespace Akka.Persistence.Sql.Journal.Dao
                 cts.Token,
                 async (connection, token) =>
                 {
+                    StartPooledWriteAttempt(connection, xs);
                     if (_tagWriteMode == TagMode.Csv)
                     {
                         await BulkInsertNoTagTableTags(connection, xs, JournalConfig.DaoConfig, token);
@@ -377,7 +429,7 @@ namespace Akka.Persistence.Sql.Journal.Dao
                                 else if (xs.Count == 1)
                                     await InsertWithOrderingAndBulkInsertTags(connection, xs, JournalConfig.DaoConfig, token);
                                 else
-                                    await RunFastInsertEventParams(connection, xs, token);
+                                    await RunFastInsertEventParams(connection, WithArrayMessages(xs), token);
                                 break;
 
                             default: // Off
@@ -663,18 +715,46 @@ namespace Akka.Persistence.Sql.Journal.Dao
             Seq<JournalRow> xs,
             BaseByteArrayJournalDaoConfig config,
             CancellationToken token)
-            => await connection
-                .GetTable<JournalRow>()
-                .BulkCopyAsync(
-                    new BulkCopyOptions()
-                        .WithBulkCopyType(
-                            xs.Count > config.MaxRowByRowSize
-                                ? BulkCopyType.Default
-                                : BulkCopyType.MultipleRows)
-                        .WithUseParameters(config.PreferParametersOnMultiRowInsert)
-                        .WithMaxBatchSize(config.DbRoundTripBatchSize),
-                    xs,
-                    token);
+        {
+            var useParameters = UseParametersForJournalRows(xs, config);
+            var options = new BulkCopyOptions()
+                .WithBulkCopyType(
+                    xs.Count > config.MaxRowByRowSize
+                        ? BulkCopyType.Default
+                        : BulkCopyType.MultipleRows)
+                .WithUseParameters(useParameters)
+                .WithMaxBatchSize(config.DbRoundTripBatchSize);
+
+            // Pooled memory can't be written into the SQL text
+            if (useParameters && xs.Exists(static r => r.PooledMessage is not null))
+                await connection.GetTable<PooledJournalRow>().BulkCopyAsync(options, xs.Select(static r => new PooledJournalRow(r)), token);
+            else
+                await connection.GetTable<JournalRow>().BulkCopyAsync(options, WithArrayMessages(xs), token);
+        }
+
+        private static Seq<JournalRow> WithArrayMessages(Seq<JournalRow> xs)
+            => xs.Exists(static r => r.PooledMessage is not null)
+                ? Seq(xs.Select(static r => r.WithArrayMessage()).ToArray())
+                : xs;
+
+        /// <summary>
+        /// Payloads in the SQL text are written as hex, which costs more than parameters once they are large.
+        /// For small payloads the cost of the parameters themselves is higher.
+        /// </summary>
+        private static bool UseParametersForJournalRows(Seq<JournalRow> xs, BaseByteArrayJournalDaoConfig config)
+        {
+            if (config.PreferParametersOnMultiRowInsert)
+                return true;
+
+            if (config.ParameterizePayloadsFromBytes <= 0)
+                return false;
+
+            var payloadBytes = 0L;
+            foreach (var row in xs)
+                payloadBytes += row.PayloadLength;
+
+            return payloadBytes >= (long)config.ParameterizePayloadsFromBytes * xs.Count;
+        }
 
         // By using a custom flatten here, we avoid an Enumerable/LINQ allocation
         // And are able to have a little more control over default capacity of array.

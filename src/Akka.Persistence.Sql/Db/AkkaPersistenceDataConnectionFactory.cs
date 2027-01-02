@@ -21,6 +21,7 @@ namespace Akka.Persistence.Sql.Db
         private readonly Lazy<AkkaDataConnection> _cloneConnection;
         private readonly DataOptions _opts;
         private readonly bool _useCloneDataConnection;
+        private bool? _supportsPooledPayloads;
 
         public AkkaPersistenceDataConnectionFactory(IProviderConfig<JournalTableConfig> config)
         {
@@ -40,6 +41,9 @@ namespace Akka.Persistence.Sql.Db
             MapMetadataRow(config, fmb);
             MapTagRow(config, fmb, _opts.ConnectionOptions.ProviderName!);
             fmb.Build();
+
+            if (config.IDaoConfig is BaseByteArrayJournalDaoConfig { UsePooledPayloads: true })
+                mappingSchema.AddMetadataReader(new PooledJournalRowMapping(mappingSchema.GetEntityDescriptor(typeof(JournalRow))));
 
             _useCloneDataConnection = config.UseCloneConnection;
 
@@ -407,12 +411,35 @@ namespace Akka.Persistence.Sql.Db
 
         public AkkaDataConnection GetConnection()
         {
-            if (!_useCloneDataConnection)
-                return new AkkaDataConnection(
+            var connection = _useCloneDataConnection
+                ? _cloneConnection.Value.Clone()
+                : new AkkaDataConnection(
                     _opts.ConnectionOptions.ProviderName!,
                     new DataConnection(_opts));
 
-            return _cloneConnection.Value.Clone();
+            // Known before the first pooled payload is made
+            if (_supportsPooledPayloads == true)
+                connection.ObserveFailedAttempts();
+
+            return connection;
+        }
+
+        /// <summary>
+        ///     Whether the driver in use accepts payloads in pooled memory, see <see cref="PooledPayloadSupport" />.
+        /// </summary>
+        internal bool SupportsPooledPayloads
+        {
+            get
+            {
+                if (_supportsPooledPayloads is { } known)
+                    return known;
+
+                // Asked of a connection, because DataOptions can override the configured provider name
+                using var connection = GetConnection();
+                var supported = PooledPayloadSupport.IsSupported(connection.DataProvider);
+                _supportsPooledPayloads = supported;
+                return supported;
+            }
         }
 
         internal bool HasRetryPolicy

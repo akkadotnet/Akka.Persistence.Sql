@@ -121,6 +121,21 @@ namespace Akka.Persistence.Sql.Db
             }
         }
 
+        /// <summary>
+        ///     Called for every command attempt that failed, also when the retry policy repeats it successfully.
+        ///     Needs <see cref="ObserveFailedAttempts" />.
+        /// </summary>
+        internal Action? AttemptFailed { get; set; }
+
+        /// <summary>
+        ///     Has to be called before the connection is opened, because LinqToDB reads the retry policy then.
+        /// </summary>
+        internal void ObserveFailedAttempts()
+        {
+            if (_connection.RetryPolicy is { } policy)
+                _connection.RetryPolicy = new ObservedRetryPolicy(policy, () => AttemptFailed?.Invoke());
+        }
+
         internal IRetryPolicy? DetachRetryPolicy()
         {
             var retryPolicy = _connection.RetryPolicy;
@@ -166,12 +181,16 @@ namespace Akka.Persistence.Sql.Db
         public async Task<int> InsertAsync(
             JournalRow journalRow,
             CancellationToken cancellationToken = default)
-            => await _connection.InsertAsync(journalRow, token: cancellationToken);
+            => journalRow.PooledMessage is null
+                ? await _connection.InsertAsync(journalRow, token: cancellationToken)
+                : await _connection.InsertAsync(new PooledJournalRow(journalRow), token: cancellationToken);
 
         public async Task<long> InsertWithInt64IdentityAsync(
             JournalRow journalRow,
             CancellationToken cancellationToken = default)
-            => await _connection.InsertWithInt64IdentityAsync(journalRow, token: cancellationToken);
+            => journalRow.PooledMessage is null
+                ? await _connection.InsertWithInt64IdentityAsync(journalRow, token: cancellationToken)
+                : await _connection.InsertWithInt64IdentityAsync(new PooledJournalRow(journalRow), token: cancellationToken);
 
         public async Task<int> InsertOrReplaceAsync(
             DateTimeSnapshotRow dateTimeSnapshotRow,

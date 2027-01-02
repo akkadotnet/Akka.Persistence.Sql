@@ -168,6 +168,17 @@ namespace Akka.Persistence.Sql.Hosting
 
         /// <summary>
         ///     <para>
+        ///         Multi-row journal inserts switch from a built SQL string to parameters when the average
+        ///         payload of the rows is at least this many bytes. Large payloads are faster and allocate far
+        ///         less as parameters, small ones are faster as a built string. Tag rows are not affected.
+        ///         <c>0</c> turns this off.
+        ///     </para>
+        ///     <b>Default</b>: <c>4000</c>
+        /// </summary>
+        public int? ParameterizePayloadsFromBytes { get; set; }
+
+        /// <summary>
+        ///     <para>
         ///         The isolation level of all database read query.
         ///     </para>
         ///     <para>
@@ -281,6 +292,9 @@ namespace Akka.Persistence.Sql.Hosting
 
             if (AsQueryableInsertMaxParameters is not null)
                 sb.AppendLine($"tagtable-asqueryable-insert-max-parameters = {AsQueryableInsertMaxParameters.ToHocon()}");
+
+            if (ParameterizePayloadsFromBytes is not null)
+                sb.AppendLine($"parameterize-payloads-from-bytes = {ParameterizePayloadsFromBytes.ToHocon()}");
 
             DatabaseOptions?.Build(sb);
 
